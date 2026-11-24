@@ -183,18 +183,22 @@ class Parser:
     chunks.append(sentence[start:])
     return chunks
 
-  def translate_html_string(self, html: str, wrap: bool = True) -> str:
+  def translate_html_string(self, html: str, apply_style: bool = True) -> str:
     """Translates the given HTML string with markups for semantic line breaks.
+
+    When `apply_style` is True, block-level elements receive inline wrapping
+    styles directly and top-level inline runs are wrapped in a styled `<span>`
+    element as needed.
 
     Args:
       html (str): An input html string.
-      wrap (bool, optional): Whether to wrap the output in a span element with
-        inline styles. Defaults to True.
+      apply_style (bool, optional): Whether to apply inline wrapping styles.
+        Defaults to True.
 
     Returns:
       The translated HTML string (str).
     """
-    return translate(self, html, wrap=wrap)
+    return translate(self, html, apply_style=apply_style)
 
 
 def load_default_japanese_parser() -> Parser:

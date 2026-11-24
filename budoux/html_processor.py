@@ -103,8 +103,9 @@ class _TokenNode:
 class _RawNode(_TokenNode):
   """Verbatim non-splittable HTML token (comment, decl, PI, CDATA, rawtext)."""
 
-  def __init__(self, raw: str) -> None:
+  def __init__(self, raw: str, *, is_ignorable_boundary: bool = False) -> None:
     self.raw = raw
+    self.is_ignorable_boundary = is_ignorable_boundary
 
   def serialize(self, separator: str) -> str:
     return self.raw
@@ -155,16 +156,27 @@ class _TextNode(_TokenNode):
 class _ElementNode(_TokenNode):
   """HTML element node preserving exact start and end tag markup."""
 
-  def __init__(self, tag: str, start_tag_text: str) -> None:
+  def __init__(
+    self,
+    tag: str,
+    start_tag_text: str,
+    end_tag_text: str = '',
+    attrs: HTMLAttr | None = None,
+  ) -> None:
     self.tag = tag
     self.tag_upper = tag.upper()
     self.start_tag_text = start_tag_text
+    self.attrs: HTMLAttr = list(attrs) if attrs is not None else []
     self.children: list[_TokenNode] = []
-    self.end_tag_text = ''
+    self.end_tag_text = end_tag_text
 
   def serialize(self, separator: str) -> str:
     inner = ''.join(child.serialize(separator) for child in self.children)
     return f'{self.start_tag_text}{inner}{self.end_tag_text}'
+
+
+def _is_block_boundary_element(element: _ElementNode) -> bool:
+  return element.tag_upper in _BLOCK_NODES or element.tag_upper in _BLOCK_SKIP_NODES
 
 
 class _TokenTreeBuilder(HTMLParser):
@@ -254,7 +266,7 @@ class _TokenTreeBuilder(HTMLParser):
     tag_upper = tag.upper()
     self._apply_implicit_close(tag_upper)
     raw_start = self.get_starttag_text() or f'<{tag}>'
-    elem = _ElementNode(tag, raw_start)
+    elem = _ElementNode(tag, raw_start, attrs=attrs)
     self._current().children.append(elem)
     if tag not in VOID_ELEMENTS:
       self._stack.append(elem)
@@ -269,7 +281,7 @@ class _TokenTreeBuilder(HTMLParser):
     tag_upper = tag.upper()
     self._apply_implicit_close(tag_upper)
     raw_start = self.get_starttag_text() or f'<{tag}/>'
-    elem = _ElementNode(tag, raw_start)
+    elem = _ElementNode(tag, raw_start, attrs=attrs)
     self._current().children.append(elem)
 
   def handle_endtag(self, tag: str) -> None:
@@ -352,7 +364,7 @@ class _TokenTreeBuilder(HTMLParser):
     else:
       gt_idx = self._source.find('>', pos)
       raw = self._source[pos : gt_idx + 1] if gt_idx >= 0 else self._source[pos:]
-    self._current().children.append(_RawNode(raw))
+    self._current().children.append(_RawNode(raw, is_ignorable_boundary=True))
 
   def handle_decl(self, decl: str) -> None:
     pos = self._pos()
@@ -361,7 +373,7 @@ class _TokenTreeBuilder(HTMLParser):
       raw = f'<!{decl}>'
     else:
       raw = self._source[pos:]
-    self._current().children.append(_RawNode(raw))
+    self._current().children.append(_RawNode(raw, is_ignorable_boundary=True))
 
   def handle_pi(self, data: str) -> None:
     pos = self._pos()
@@ -370,14 +382,14 @@ class _TokenTreeBuilder(HTMLParser):
       raw = f'<?{data}>'
     else:
       raw = self._source[pos:]
-    self._current().children.append(_RawNode(raw))
+    self._current().children.append(_RawNode(raw, is_ignorable_boundary=True))
 
   def unknown_decl(self, data: str) -> None:
     pos = self._pos()
     close_idx = pos + 3 + len(data)
     match = _MARKED_SECTION_CLOSE_RE.match(self._source, close_idx)
     raw = self._source[pos : match.end()] if match is not None else self._source[pos:]
-    self._current().children.append(_RawNode(raw))
+    self._current().children.append(_RawNode(raw, is_ignorable_boundary=True))
 
 
 class _NodeOrText:
@@ -406,10 +418,25 @@ class _NodeOrText:
       self.text_node.chunks = self.chunks
 
 
+class _TopLevelInlineGroup:
+  """Tracks a contiguous run of non-block top-level child nodes."""
+
+  def __init__(self, start_index: int) -> None:
+    self.start_index = start_index
+    self.end_index = start_index
+    self.needs_span_wrapper = False
+
+
 class _Paragraph:
   """Represents an inline formatting unit collected for phrase segmentation."""
 
-  def __init__(self) -> None:
+  def __init__(
+    self,
+    block_element: _ElementNode | None,
+    top_level_group: _TopLevelInlineGroup | None,
+  ) -> None:
+    self.block_element = block_element
+    self.top_level_group = top_level_group
     self.nodes: list[_NodeOrText] = []
 
   def is_empty(self) -> bool:
@@ -446,13 +473,48 @@ class _Paragraph:
 class _ParagraphContext:
   """Mutable pointer to the active _Paragraph within a block formatting context."""
 
-  def __init__(self) -> None:
-    self.current = _Paragraph()
+  def __init__(
+    self,
+    block_element: _ElementNode | None,
+    top_level_group: _TopLevelInlineGroup | None,
+  ) -> None:
+    self.block_element = block_element
+    self.top_level_group = top_level_group
+    self.current = _Paragraph(block_element, top_level_group)
 
   def flush_into(self, out: list[_Paragraph]) -> None:
     if not self.current.is_empty():
       out.append(self.current)
-      self.current = _Paragraph()
+      self.current = _Paragraph(self.block_element, self.top_level_group)
+
+
+def _collect_from_root(
+  root: _ElementNode,
+  out_paragraphs: list[_Paragraph],
+  out_groups: list[_TopLevelInlineGroup],
+) -> None:
+  active_group: _TopLevelInlineGroup | None = None
+  inline_context: _ParagraphContext | None = None
+
+  for idx, child in enumerate(root.children):
+    if isinstance(child, _ElementNode) and _is_block_boundary_element(child):
+      if inline_context is not None and active_group is not None:
+        inline_context.flush_into(out_paragraphs)
+        active_group.end_index = idx - 1
+        inline_context = None
+        active_group = None
+      _collect_from_element(child, None, False, out_paragraphs)
+    else:
+      if active_group is None:
+        active_group = _TopLevelInlineGroup(idx)
+        out_groups.append(active_group)
+        inline_context = _ParagraphContext(None, active_group)
+      assert inline_context is not None
+      active_group.end_index = idx
+      _collect_from_child_node(child, inline_context, False, out_paragraphs)
+
+  if inline_context is not None:
+    inline_context.flush_into(out_paragraphs)
 
 
 def _collect_from_element(
@@ -461,31 +523,27 @@ def _collect_from_element(
   in_no_break: bool,
   out_paragraphs: list[_Paragraph],
 ) -> None:
-  if element.tag_upper:
-    action = _action_for_tag(element.tag_upper)
-    if action == _DomAction.SKIP:
-      if parent_context is not None and element.tag_upper in _BLOCK_SKIP_NODES:
-        parent_context.flush_into(out_paragraphs)
-      return
-    if action == _DomAction.BREAK:
-      if parent_context is not None and not parent_context.current.is_empty():
-        parent_context.flush_into(out_paragraphs)
-      return
-    if action == _DomAction.BREAK_OPPORTUNITY:
-      if parent_context is not None:
-        parent_context.current.mark_break_opportunity_after_last_node()
-      return
-    is_new_block = parent_context is None or action == _DomAction.BLOCK
-    child_no_break = in_no_break or action == _DomAction.NO_BREAK
-  else:
-    is_new_block = True
-    child_no_break = in_no_break
+  action = _action_for_tag(element.tag_upper)
+  if action == _DomAction.SKIP:
+    if parent_context is not None and element.tag_upper in _BLOCK_SKIP_NODES:
+      parent_context.flush_into(out_paragraphs)
+    return
+  if action == _DomAction.BREAK:
+    if parent_context is not None and not parent_context.current.is_empty():
+      parent_context.flush_into(out_paragraphs)
+    return
+  if action == _DomAction.BREAK_OPPORTUNITY:
+    if parent_context is not None:
+      parent_context.current.mark_break_opportunity_after_last_node()
+    return
 
+  is_new_block = parent_context is None or action == _DomAction.BLOCK
   if is_new_block and parent_context is not None:
     parent_context.flush_into(out_paragraphs)
 
-  ctx = _ParagraphContext() if is_new_block else parent_context
+  ctx = _ParagraphContext(element, None) if is_new_block else parent_context
   assert ctx is not None
+  child_no_break = in_no_break or action == _DomAction.NO_BREAK
 
   for child in element.children:
     _collect_from_child_node(child, ctx, child_no_break, out_paragraphs)
@@ -512,7 +570,9 @@ def _collect_from_child_node(
       ctx.current.nodes.append(_NodeOrText(text_node=child))
 
 
-def _apply_to_paragraph(parser: BoundaryParser, paragraph: _Paragraph) -> None:
+def _apply_to_paragraph(
+  parser: BoundaryParser, paragraph: _Paragraph, should_apply_style: bool
+) -> None:
   if not paragraph.has_splittable_node():
     return
   text = paragraph.text()
@@ -538,6 +598,12 @@ def _apply_to_paragraph(parser: BoundaryParser, paragraph: _Paragraph) -> None:
   if adjusted_boundaries:
     adjusted_boundaries.append(text_len + 1)
     _split_nodes(paragraph.nodes, adjusted_boundaries)
+
+  if should_apply_style:
+    if paragraph.top_level_group is not None:
+      paragraph.top_level_group.needs_span_wrapper = True
+    elif paragraph.block_element is not None:
+      _merge_style(paragraph.block_element)
 
 
 def _split_nodes(nodes: list[_NodeOrText], boundaries: list[int]) -> None:
@@ -585,30 +651,136 @@ def _split_nodes(nodes: list[_NodeOrText], boundaries: list[int]) -> None:
     node.commit_splits()
 
 
+def _has_wrap_style(style: str) -> bool:
+  lower = style.lower()
+  return 'word-break' in lower and 'overflow-wrap' in lower
+
+
+def _get_element_style(element: _ElementNode) -> str:
+  for name, value in element.attrs:
+    if name == 'style':
+      return (value or '').strip()
+  return ''
+
+
+def _format_start_tag(tag: str, attrs: HTMLAttr, closing: str) -> str:
+  parts = [f'<{tag}']
+  for name, value in attrs:
+    if value is None:
+      parts.append(f' {name}')
+    else:
+      parts.append(f' {name}="{html.escape(value, quote=True)}"')
+  parts.append(closing)
+  return ''.join(parts)
+
+
+def _merge_style(element: _ElementNode) -> None:
+  raw = element.start_tag_text
+  if raw.endswith('/>'):
+    closing = '/>'
+  elif raw.endswith('>'):
+    closing = '>'
+  else:
+    return
+
+  style_idx: int | None = None
+  for idx, (name, _) in enumerate(element.attrs):
+    if name == 'style':
+      style_idx = idx
+      break
+
+  if style_idx is not None:
+    existing = (element.attrs[style_idx][1] or '').strip()
+    if _has_wrap_style(existing):
+      return
+    if not existing:
+      merged = PARENT_CSS_STYLE
+    else:
+      delimiter = ' ' if existing.endswith(';') else '; '
+      merged = f'{existing}{delimiter}{PARENT_CSS_STYLE}'
+    element.attrs[style_idx] = ('style', merged)
+    element.start_tag_text = _format_start_tag(element.tag, element.attrs, closing)
+    return
+
+  element.attrs.append(('style', PARENT_CSS_STYLE))
+  body = raw[: -len(closing)]
+  stripped_body = body.rstrip(' \t\n\r\f')
+  trailing_ws = body[len(stripped_body) :]
+  element.start_tag_text = (
+    f'{stripped_body} style="{PARENT_CSS_STYLE}"{trailing_ws}{closing}'
+  )
+
+
+def _is_ignorable_group_boundary(node: _TokenNode, has_multiple: bool) -> bool:
+  if isinstance(node, _RawNode) and node.is_ignorable_boundary:
+    return True
+  return has_multiple and isinstance(node, _TextNode) and _is_all_spaces(node.text)
+
+
+def _wrap_top_level_inline_group(
+  root: _ElementNode, group: _TopLevelInlineGroup
+) -> None:
+  children = root.children
+  start = group.start_index
+  end = group.end_index
+
+  while start <= end and _is_ignorable_group_boundary(children[start], start < end):
+    start += 1
+
+  while end >= start and _is_ignorable_group_boundary(children[end], end > start):
+    end -= 1
+
+  if start > end:
+    return
+
+  if start == end:
+    single_elem = children[start]
+    if (
+      isinstance(single_elem, _ElementNode)
+      and single_elem.tag == 'span'
+      and _has_wrap_style(_get_element_style(single_elem))
+    ):
+      return
+
+  wrapper = _ElementNode('span', f'<span style="{PARENT_CSS_STYLE}">', '</span>')
+  wrapper.children.extend(children[start : end + 1])
+  children[start : end + 1] = [wrapper]
+
+
 def translate(
-  parser: BoundaryParser, html_str: str, separator: str = _ZWSP, wrap: bool = True
+  parser: BoundaryParser,
+  html_str: str,
+  separator: str = _ZWSP,
+  apply_style: bool = True,
 ) -> str:
-  """Translates an HTML string with phrase separators and optional span wrapping.
+  """Translates an HTML string with phrase separators and adaptive styling.
 
   Args:
     parser (BoundaryParser): The BudouX parser instance.
     html_str (str): The input HTML string.
     separator (str, optional): The separator string. Defaults to U+200B.
-    wrap (bool, optional): Whether to wrap the output in a span element with
-      inline styles. Defaults to True.
+    apply_style (bool, optional): Whether to apply inline wrapping styles onto
+      block elements or wrap top-level inline runs in a styled span. Defaults to
+      True.
 
   Returns:
     The processed HTML string.
   """
+  if not html_str:
+    return ''
+
   root = _TokenTreeBuilder.parse(html_str)
 
   paragraphs: list[_Paragraph] = []
-  _collect_from_element(root, None, False, paragraphs)
+  top_level_groups: list[_TopLevelInlineGroup] = []
+  _collect_from_root(root, paragraphs, top_level_groups)
 
   for paragraph in paragraphs:
-    _apply_to_paragraph(parser, paragraph)
+    _apply_to_paragraph(parser, paragraph, apply_style)
 
-  resolved = root.serialize(separator)
-  if not wrap:
-    return resolved
-  return f'<span style="{PARENT_CSS_STYLE}">{resolved}</span>'
+  if apply_style:
+    for group in reversed(top_level_groups):
+      if group.needs_span_wrapper:
+        _wrap_top_level_inline_group(root, group)
+
+  return root.serialize(separator)

@@ -110,6 +110,13 @@ def parse_args(test: ArgList = None) -> argparse.Namespace:
 
   parser.add_argument("text", metavar="TXT", nargs="?", type=str, help="text")
   parser.add_argument("-H", "--html", action="store_true", help="HTML mode")
+  parser.add_argument(
+    "--no-style",
+    dest="apply_style",
+    action="store_false",
+    default=True,
+    help="do not apply inline wrapping styles in HTML mode",
+  )
   model_select_group = parser.add_mutually_exclusive_group()
   model_select_group.add_argument(
     "-m",
@@ -157,7 +164,7 @@ def _main(test: ArgList = None) -> str:
   parser = budoux.Parser(model)
   if args.html:
     inputs_html = sys.stdin.read() if args.text is None else args.text
-    res = parser.translate_html_string(inputs_html)
+    res = parser.translate_html_string(inputs_html, apply_style=args.apply_style)
   else:
     if args.text is None:
       inputs = [v.rstrip() for v in sys.stdin.readlines()]

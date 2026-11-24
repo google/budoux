@@ -142,6 +142,23 @@ class TestTextArguments(unittest.TestCase):
       '今日は<b>\u200bとても\u200b天気</b>です。</span>',
     )
 
+  def test_cmdargs_single_html_no_style(self) -> None:
+    self.assertTrue(main.parse_args(['-H', '今日は天気です。']).apply_style)
+    self.assertFalse(
+      main.parse_args(['-H', '--no-style', '今日は天気です。']).apply_style
+    )
+    output = main._main(['-H', '--no-style', '今日は<b>とても天気</b>です。'])
+    self.assertEqual(output, '今日は<b>\u200bとても\u200b天気</b>です。')
+
+    block_styled = main._main(['-H', '<p>今日はとても天気です。</p>'])
+    self.assertEqual(
+      block_styled,
+      '<p style="word-break: keep-all; overflow-wrap: anywhere;">'
+      '今日は\u200bとても\u200b天気です。</p>',
+    )
+    block_unstyled = main._main(['-H', '--no-style', '<p>今日はとても天気です。</p>'])
+    self.assertEqual(block_unstyled, '<p>今日は\u200bとても\u200b天気です。</p>')
+
   def test_cmdargs_multi_html(self) -> None:
     cmdargs = ['-H', '今日は<b>とても天気</b>です。', 'これは<b>テスト</b>です。']
     with self.assertRaises(SystemExit) as cm:

@@ -59,9 +59,9 @@ class TestParser(unittest.TestCase):
 
   def test_invisible_format_chars_idempotency(self) -> None:
     p = parser.Parser({'UW4': {'d': 1000, 'e': 1000}, 'UW2': {'c': -2000}})
-    once = p.translate_html_string('abcdef', wrap=False)
+    once = p.translate_html_string('abcdef', apply_style=False)
     self.assertEqual(once, 'abc\u200bdef')
-    twice = p.translate_html_string(once, wrap=False)
+    twice = p.translate_html_string(once, apply_style=False)
     self.assertEqual(twice, once)
     self.assertListEqual(p.parse_boundaries('abc\u200bdef'), [4])
     self.assertListEqual(p.parse('\u200b'), ['\u200b'])
@@ -182,9 +182,11 @@ class TestParser(unittest.TestCase):
 
     input_html = 'xyza<a href="#" hidden>bc</a>abc'
     expected_html = 'xyz\u200ba<a href="#" hidden>bc</a>\u200babc'
-    output_html = p.translate_html_string(input_html, wrap=False)
+    output_html = p.translate_html_string(input_html, apply_style=False)
     self.assertEqual(
-      output_html, expected_html, 'Should omit the wrapping SPAN when wrap=False.'
+      output_html,
+      expected_html,
+      'Should omit the wrapping SPAN when apply_style=False.',
     )
 
 
