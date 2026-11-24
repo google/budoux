@@ -36,6 +36,10 @@ final class HtmlSpec {
 
   static final class ElementActions {
     List<String> block;
+
+    @SerializedName("block_skip")
+    List<String> blockSkip;
+
     List<String> skip;
     List<String> nobreak;
 
@@ -59,6 +63,7 @@ final class HtmlSpec {
   List<String> spaceChars;
 
   transient Set<String> blockNodes;
+  transient Set<String> blockSkipNodes;
   transient Set<String> skipNodes;
   transient Set<String> noBreakNodes;
   transient Set<String> breakNodes;
@@ -75,6 +80,8 @@ final class HtmlSpec {
     try (Reader reader = new InputStreamReader(inputStream, StandardCharsets.UTF_8)) {
       HtmlSpec spec = gson.fromJson(reader, HtmlSpec.class);
       spec.blockNodes = Collections.unmodifiableSet(new HashSet<>(spec.elementActions.block));
+      spec.blockSkipNodes =
+          Collections.unmodifiableSet(new HashSet<>(spec.elementActions.blockSkip));
       spec.skipNodes = Collections.unmodifiableSet(new HashSet<>(spec.elementActions.skip));
       spec.noBreakNodes = Collections.unmodifiableSet(new HashSet<>(spec.elementActions.nobreak));
       spec.breakNodes =
