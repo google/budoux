@@ -28,6 +28,9 @@ const ZWSP = String.fromCharCode(ZWSP_CODEPOINT);
 const NodeType = {
   ELEMENT_NODE: 1,
   TEXT_NODE: 3,
+  PROCESSING_INSTRUCTION_NODE: 7,
+  COMMENT_NODE: 8,
+  DOCUMENT_TYPE_NODE: 10,
   DOCUMENT_FRAGMENT_NODE: 11,
 };
 
@@ -88,6 +91,30 @@ function isAllSpaces(text: string): boolean {
     i += cp > 0xffff ? 2 : 1;
   }
   return true;
+}
+
+function isBlockBoundaryElement(element: Element): boolean {
+  const tag = element.nodeName.toUpperCase();
+  return defaultBlockElements.has(tag) || blockSkipElements.has(tag);
+}
+
+function isIgnorableBoundaryNode(node: ChildNode): boolean {
+  if (node.nodeType === NodeType.TEXT_NODE) {
+    return isAllSpaces(node.nodeValue ?? '');
+  }
+  return (
+    node.nodeType === NodeType.COMMENT_NODE ||
+    node.nodeType === NodeType.DOCUMENT_TYPE_NODE ||
+    node.nodeType === NodeType.PROCESSING_INSTRUCTION_NODE
+  );
+}
+
+function hasWrapStyle(element: HTMLElement, className?: string): boolean {
+  if (className) {
+    return element.classList.contains(className);
+  }
+  const style = (element.getAttribute('style') ?? '').toLowerCase();
+  return style.includes('word-break') && style.includes('overflow-wrap');
 }
 
 /**
@@ -240,6 +267,19 @@ function isDocumentFragment(
 }
 
 /**
+ * Tracks a contiguous run of non-block top-level child nodes directly under `<body>`.
+ */
+class TopLevelInlineGroup {
+  prevBlockSibling: ChildNode | null;
+  nextBlockSibling: ChildNode | null = null;
+  needsSpanWrapper = false;
+
+  constructor(prevBlockSibling: ChildNode | null) {
+    this.prevBlockSibling = prevBlockSibling;
+  }
+}
+
+/**
  * Represents a "paragraph", broken by block boundaries or forced breaks.
  *
  * A CSS
@@ -249,10 +289,15 @@ function isDocumentFragment(
  */
 class Paragraph {
   element: HTMLElement | DocumentFragment;
+  topLevelGroup: TopLevelInlineGroup | null;
   nodes: NodeOrText[] = [];
 
-  constructor(element: HTMLElement | DocumentFragment) {
+  constructor(
+    element: HTMLElement | DocumentFragment,
+    topLevelGroup: TopLevelInlineGroup | null = null
+  ) {
     this.element = element;
+    this.topLevelGroup = topLevelGroup;
   }
 
   isEmpty(): boolean {
@@ -313,17 +358,22 @@ export class ParagraphForTesting extends Paragraph {}
  */
 class ParagraphContext {
   element: HTMLElement | DocumentFragment;
+  topLevelGroup: TopLevelInlineGroup | null;
   current: Paragraph;
 
-  constructor(element: HTMLElement | DocumentFragment) {
+  constructor(
+    element: HTMLElement | DocumentFragment,
+    topLevelGroup: TopLevelInlineGroup | null = null
+  ) {
     this.element = element;
-    this.current = new Paragraph(element);
+    this.topLevelGroup = topLevelGroup;
+    this.current = new Paragraph(element, topLevelGroup);
   }
 
   *flush(): IterableIterator<Paragraph> {
     if (!this.current.isEmpty()) {
       yield this.current;
-      this.current = new Paragraph(this.element);
+      this.current = new Paragraph(this.element, this.topLevelGroup);
     }
   }
 }
@@ -484,30 +534,38 @@ export class HTMLProcessor {
     // (e.g., replacing a `Text` node with chunks and Node separators) never
     // shift iteration over remaining sibling nodes.
     for (const child of Array.from(element.childNodes)) {
-      switch (child.nodeType) {
-        case NodeType.ELEMENT_NODE:
-          yield* this.collectBlocksFromElement(
-            child as HTMLElement,
-            ctx,
-            childNoBreak
-          );
-          break;
-        case NodeType.TEXT_NODE: {
-          const text = child.nodeValue;
-          if (!text) break;
-          if (childNoBreak) {
-            ctx.current.nodes.push(new NodeOrText(text));
-          } else {
-            ctx.current.nodes.push(new NodeOrText(child as Text));
-          }
-          break;
-        }
-      }
+      yield* this.collectBlocksFromChildNode(child, ctx, childNoBreak);
     }
 
     // Apply if this is an inline formatting context.
     if (isNewBlock) {
       yield* ctx.flush();
+    }
+  }
+
+  private *collectBlocksFromChildNode(
+    child: ChildNode,
+    ctx: ParagraphContext,
+    inNoBreak: boolean
+  ): IterableIterator<Paragraph> {
+    switch (child.nodeType) {
+      case NodeType.ELEMENT_NODE:
+        yield* this.collectBlocksFromElement(
+          child as HTMLElement,
+          ctx,
+          inNoBreak
+        );
+        break;
+      case NodeType.TEXT_NODE: {
+        const text = child.nodeValue;
+        if (!text) break;
+        if (inNoBreak) {
+          ctx.current.nodes.push(new NodeOrText(text));
+        } else {
+          ctx.current.nodes.push(new NodeOrText(child as Text));
+        }
+        break;
+      }
     }
   }
 
@@ -550,7 +608,11 @@ export class HTMLProcessor {
 
     this.splitNodes(paragraph.nodes, adjustedBoundaries);
     if (shouldApplyBlockStyle) {
-      this.applyBlockStyle(paragraph.element);
+      if (paragraph.topLevelGroup) {
+        paragraph.topLevelGroup.needsSpanWrapper = true;
+      } else {
+        this.applyBlockStyle(paragraph.element);
+      }
     }
   }
 
@@ -653,6 +715,126 @@ export class HTMLProcessor {
     }
     applyWrapStyle(element);
   }
+
+  /**
+   * Segments `doc.body` in place and optionally applies HTML5-compliant
+   * adaptive wrapping/block styling.
+   * @param doc The parsed HTML document.
+   * @param applyStyle Whether to apply block styles and wrap top-level inline runs.
+   */
+  translateDocumentBody(doc: Document, applyStyle: boolean): void {
+    const body = doc.body;
+    if (!applyStyle) {
+      for (const block of this.getBlocks(body)) {
+        assert(!block.isEmpty());
+        this.applyToParagraph(block, false);
+      }
+      return;
+    }
+
+    const topLevelGroups: TopLevelInlineGroup[] = [];
+    let activeGroup: TopLevelInlineGroup | null = null;
+    let inlineContext: ParagraphContext | null = null;
+    let lastBlockSibling: ChildNode | null = null;
+
+    for (const child of Array.from(body.childNodes)) {
+      if (
+        child.nodeType === NodeType.ELEMENT_NODE &&
+        isBlockBoundaryElement(child as Element)
+      ) {
+        if (inlineContext && activeGroup) {
+          for (const block of inlineContext.flush()) {
+            this.applyToParagraph(block, true);
+          }
+          activeGroup.nextBlockSibling = child;
+          inlineContext = null;
+          activeGroup = null;
+        }
+        lastBlockSibling = child;
+        for (const block of this.collectBlocksFromElement(
+          child as HTMLElement,
+          null,
+          false
+        )) {
+          this.applyToParagraph(block, true);
+        }
+      } else {
+        if (!activeGroup || !inlineContext) {
+          activeGroup = new TopLevelInlineGroup(lastBlockSibling);
+          topLevelGroups.push(activeGroup);
+          inlineContext = new ParagraphContext(body, activeGroup);
+        }
+        for (const block of this.collectBlocksFromChildNode(
+          child,
+          inlineContext,
+          false
+        )) {
+          this.applyToParagraph(block, true);
+        }
+      }
+    }
+
+    if (inlineContext) {
+      for (const block of inlineContext.flush()) {
+        this.applyToParagraph(block, true);
+      }
+    }
+
+    for (const group of topLevelGroups) {
+      if (group.needsSpanWrapper) {
+        this.wrapTopLevelInlineGroup(doc, body, group);
+      }
+    }
+  }
+
+  private wrapTopLevelInlineGroup(
+    doc: Document,
+    body: HTMLElement,
+    group: TopLevelInlineGroup
+  ): void {
+    const groupNodes: ChildNode[] = [];
+    let collecting = group.prevBlockSibling === null;
+    for (const child of Array.from(body.childNodes)) {
+      if (!collecting) {
+        if (child === group.prevBlockSibling) {
+          collecting = true;
+        }
+        continue;
+      }
+      if (child === group.nextBlockSibling) {
+        break;
+      }
+      groupNodes.push(child);
+    }
+    if (groupNodes.length === 0) return;
+
+    let start = 0;
+    let end = groupNodes.length - 1;
+    while (start <= end && isIgnorableBoundaryNode(groupNodes[start])) {
+      start++;
+    }
+    while (end >= start && isIgnorableBoundaryNode(groupNodes[end])) {
+      end--;
+    }
+    if (start > end) return;
+
+    if (start === end && groupNodes[start].nodeType === NodeType.ELEMENT_NODE) {
+      const singleElement = groupNodes[start] as HTMLElement;
+      if (
+        singleElement.nodeName.toUpperCase() === 'SPAN' &&
+        hasWrapStyle(singleElement, this.className)
+      ) {
+        return;
+      }
+    }
+
+    const wrapper = doc.createElement('span') as unknown as HTMLElement;
+    this.applyBlockStyle(wrapper);
+    body.insertBefore(wrapper, groupNodes[start]);
+    for (let i = start; i <= end; i++) {
+      wrapper.appendChild(groupNodes[i]);
+    }
+  }
 }
 
 /**
@@ -683,35 +865,21 @@ export class HTMLProcessingParser extends Parser {
    * Translates the given HTML string to another HTML string with markups
    * for semantic line breaks.
    *
-   * When `wrap` is `true` (default), the output is wrapped in a `<span>` element
-   * (if needed) and block styles (or class name) are applied to paragraph elements.
-   * When `wrap` is `false`, the HTML string is segmented without wrapping in a
-   * `<span>` or applying block styles.
+   * When `applyStyle` is `true` (default), block styles (or class name) are
+   * applied directly to segmented block elements, and contiguous top-level
+   * inline runs are wrapped in a styled `<span>` element when segmented.
+   * When `applyStyle` is `false`, the HTML string is segmented without wrapping
+   * in a `<span>` or applying block styles.
    *
    * @param html An input html string.
-   * @param wrap Whether to wrap the output in a `<span>` element (if needed) and
-   * apply block styles. Defaults to true.
+   * @param applyStyle Whether to apply block styles onto segmented blocks and
+   * wrap top-level inline runs in a `<span>` element. Defaults to true.
    * @return The translated HTML string.
    */
-  translateHTMLString(html: string, wrap = true) {
+  translateHTMLString(html: string, applyStyle = true) {
     if (html === '') return html;
     const doc = parseFromString(html);
-    if (wrap) {
-      if (
-        HTMLProcessor.hasChildTextNode(doc.body) ||
-        doc.body.children.length !== 1
-      ) {
-        const wrapper = doc.createElement('span') as unknown as HTMLElement;
-        wrapper.append(...doc.body.childNodes);
-        doc.body.append(wrapper);
-      }
-      this.applyToElement(doc.body.firstElementChild as HTMLElement);
-    } else {
-      for (const block of this.htmlProcessor.getBlocks(doc.body)) {
-        assert(!block.isEmpty());
-        this.htmlProcessor.applyToParagraph(block, false);
-      }
-    }
+    this.htmlProcessor.translateDocumentBody(doc, applyStyle);
     return doc.body.innerHTML;
   }
 }

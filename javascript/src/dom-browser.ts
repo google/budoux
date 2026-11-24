@@ -20,5 +20,8 @@
  * @return A Document.
  */
 export const parseFromString = (html: string) => {
-  return new window.DOMParser().parseFromString(html, 'text/html');
+  return new window.DOMParser().parseFromString(
+    `<!doctype html><html><body>${html}</body></html>`,
+    'text/html'
+  );
 };

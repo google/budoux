@@ -41,8 +41,8 @@ class MockHTMLProcessorBase extends HTMLProcessor {
 
 function isEqualNodeWithStyleNormalized(a: HTMLElement, b: HTMLElement) {
   if (a.nodeType !== b.nodeType) return false;
-  if (a.nodeType === 3) {
-    // is a text node
+  if (a.nodeType === 3 || a.nodeType === 8) {
+    // is a text or comment node
     return a.nodeValue === b.nodeValue;
   }
   if (a.nodeName !== b.nodeName) return false;
@@ -729,7 +729,7 @@ describe('HTMLProcessingParser.translateHTMLString', () => {
     checkEqual(defaultModel, inputHTML, expectedHTML);
   });
 
-  it('should output an unwrapped html string when wrap=false.', () => {
+  it('should output an unwrapped html string when applyStyle=false.', () => {
     const parser = new HTMLProcessingParser(defaultModel);
     const inputHTML = 'xyza<a href="http://example.com">bc</a>abc';
     const result = parser.translateHTMLString(inputHTML, false);
@@ -738,25 +738,106 @@ describe('HTMLProcessingParser.translateHTMLString', () => {
     );
   });
 
-  it('should not wrap in a SPAN when wrap=false for text-only inputs.', () => {
+  it('should not wrap in a SPAN when applyStyle=false for text-only inputs.', () => {
     const parser = new HTMLProcessingParser(defaultModel);
     const inputHTML = 'xyzabcd';
     const result = parser.translateHTMLString(inputHTML, false);
     expect(result).toBe('xyz\u200Babcd');
   });
 
-  it('should not modify attributes or add style to existing parent when wrap=false.', () => {
+  it('should not modify attributes or add style to existing parent when applyStyle=false.', () => {
     const parser = new HTMLProcessingParser(defaultModel);
     const inputHTML = '<p class="foo" style="color: red">xyzabcd</p>';
     const result = parser.translateHTMLString(inputHTML, false);
     expect(result).toBe('<p class="foo" style="color: red">xyz\u200Babcd</p>');
   });
 
-  it('should not wrap in a SPAN or apply styles for multi-element inputs when wrap=false.', () => {
+  it('should not wrap in a SPAN or apply styles for multi-element inputs when applyStyle=false.', () => {
     const parser = new HTMLProcessingParser(defaultModel);
     const inputHTML = '<p>xyzabcd</p><p>xyzabcd</p>';
     const result = parser.translateHTMLString(inputHTML, false);
     expect(result).toBe('<p>xyz\u200Babcd</p><p>xyz\u200Babcd</p>');
+  });
+
+  it('should not add bare SPAN or style for whitespace, comments, or single-phrase inputs when applyStyle=true.', () => {
+    const parser = new HTMLProcessingParser(defaultModel);
+    expect(parser.translateHTMLString('   ', true)).toBe('   ');
+    expect(parser.translateHTMLString('<!-- note -->', true)).toBe(
+      '<!-- note -->'
+    );
+    expect(parser.translateHTMLString('晴れ', true)).toBe('晴れ');
+    expect(parser.translateHTMLString('xyz', true)).toBe('xyz');
+    expect(parser.translateHTMLString('xyz<br>', true)).toBe('xyz<br>');
+    expect(parser.translateHTMLString('<p>xyz</p>', true)).toBe('<p>xyz</p>');
+    expect(parser.translateHTMLString('<p>xyz<br></p>', true)).toBe(
+      '<p>xyz<br></p>'
+    );
+  });
+
+  it('should style each block directly without an outer SPAN for multi-block and nested-block inputs.', () => {
+    checkEqual(
+      defaultModel,
+      '<p>xyzabcd</p><p>xyzabcd</p>',
+      '<p style="word-break: keep-all; overflow-wrap: anywhere;">xyz\u200Babcd</p><p style="word-break: keep-all; overflow-wrap: anywhere;">xyz\u200Babcd</p>'
+    );
+    checkEqual(
+      defaultModel,
+      '<div><p>xyzabcd</p></div>',
+      '<div><p style="word-break: keep-all; overflow-wrap: anywhere;">xyz\u200Babcd</p></div>'
+    );
+  });
+
+  it('should wrap only segmented top-level inline runs in mixed inline and block inputs.', () => {
+    const style = 'word-break: keep-all; overflow-wrap: anywhere;';
+    checkEqual(
+      defaultModel,
+      'xyzabcd<p>xyzabcd</p>xyzabcd',
+      `<span style="${style}">xyz\u200Babcd</span><p style="${style}">xyz\u200Babcd</p><span style="${style}">xyz\u200Babcd</span>`
+    );
+    checkEqual(
+      defaultModel,
+      'xyz<p>xyzabcd</p>xyzabcd',
+      `xyz<p style="${style}">xyz\u200Babcd</p><span style="${style}">xyz\u200Babcd</span>`
+    );
+    checkEqual(
+      defaultModel,
+      '<!-- head -->xyzabcd<!-- tail --><p>xyzabcd</p>',
+      `<!-- head --><span style="${style}">xyz\u200Babcd</span><!-- tail --><p style="${style}">xyz\u200Babcd</p>`
+    );
+    checkEqual(
+      defaultModel,
+      '\n  <b>xyzabcd</b>\n  <p>xyzabcd</p>\n',
+      `\n  <span style="${style}"><b>xyz\u200Babcd</b></span>\n  <p style="${style}">xyz\u200Babcd</p>\n`
+    );
+  });
+
+  it('should retain block style on whitespace-suppressed boundaries (#659) and remain idempotent.', () => {
+    const style = 'word-break: keep-all; overflow-wrap: anywhere;';
+    checkEqual(
+      defaultModel,
+      '<p>\n  xyz\n  <b>abc</b>\n</p>',
+      `<p style="${style}">\n  xyz\n  <b>abc</b>\n</p>`
+    );
+    checkEqual(
+      defaultModel,
+      '<p>xyz<wbr>abcd</p>',
+      `<p style="${style}">xyz<wbr>abcd</p>`
+    );
+    checkEqual(
+      defaultModel,
+      '<p>xyz\u200Babcd</p>',
+      `<p style="${style}">xyz\u200Babcd</p>`
+    );
+
+    const parser = new HTMLProcessingParser(defaultModel);
+    const blockOnce = parser.translateHTMLString(
+      '<p class="foo" style="color: red;">xyzabcd</p>',
+      true
+    );
+    expect(parser.translateHTMLString(blockOnce, true)).toBe(blockOnce);
+
+    const inlineOnce = parser.translateHTMLString('xyzabcd', true);
+    expect(parser.translateHTMLString(inlineOnce, true)).toBe(inlineOnce);
   });
 });
 
