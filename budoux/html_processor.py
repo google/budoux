@@ -62,6 +62,8 @@ _BREAK_OPPORTUNITY_NODES: frozenset[str] = frozenset(
 _IMPLICIT_CLOSE_RULES = build_implicit_close_rules(_BLOCK_NODES, _BLOCK_SKIP_NODES)
 _ZWSP = '\u200b'
 _INCOMPLETE_REF_RE = re.compile(r'&(?:[a-zA-Z][a-zA-Z0-9]*|#[0-9]*|#[xX][0-9a-fA-F]*)')
+_COMMENT_CLOSE_RE = re.compile(r'--(?:\s*|!)>')
+_MARKED_SECTION_CLOSE_RE = re.compile(r']\s*]\s*>|]\s*>')
 
 
 class _DomAction(enum.Enum):
@@ -334,10 +336,27 @@ class _TokenTreeBuilder(HTMLParser):
     pos = self._pos()
     if self._source.startswith('<!--', pos):
       close_idx = pos + 4 + len(data)
-      if self._source.startswith('-->', close_idx):
-        raw = f'<!--{data}-->'
+      match = (
+        _COMMENT_CLOSE_RE.match(self._source, close_idx)
+        if self._source.startswith(data, pos + 4)
+        else None
+      )
+      if match is not None:
+        raw = self._source[pos : match.end()]
+      elif not data and self._source.startswith('>', pos + 4):
+        raw = self._source[pos : pos + 5]
+      elif not data and self._source.startswith('->', pos + 4):
+        raw = self._source[pos : pos + 6]
       else:
-        raw = self._source[pos:]
+        bogus_close = pos + 2 + len(data)
+        if (
+          self._source.startswith(data, pos + 2)
+          and bogus_close < len(self._source)
+          and self._source[bogus_close] == '>'
+        ):
+          raw = self._source[pos : bogus_close + 1]
+        else:
+          raw = self._source[pos:]
     else:
       gt_idx = self._source.find('>', pos)
       raw = self._source[pos : gt_idx + 1] if gt_idx >= 0 else self._source[pos:]
@@ -364,12 +383,8 @@ class _TokenTreeBuilder(HTMLParser):
   def unknown_decl(self, data: str) -> None:
     pos = self._pos()
     close_idx = pos + 3 + len(data)
-    if self._source.startswith(']]>', close_idx):
-      raw = f'<![{data}]]>'
-    elif self._source.startswith(']>', close_idx):
-      raw = f'<![{data}]>'
-    else:
-      raw = self._source[pos:]
+    match = _MARKED_SECTION_CLOSE_RE.match(self._source, close_idx)
+    raw = self._source[pos : match.end()] if match is not None else self._source[pos:]
     self._current().children.append(_RawNode(raw))
 
 

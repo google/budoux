@@ -531,3 +531,51 @@ class TestResolve(unittest.TestCase):
       ),
       '<p><time>abcdef</p><p>abc\u200bdef</p>',
     )
+
+  def test_rcdata_elements_ignore_embedded_rawtext_tags(self) -> None:
+    parser = _break_before('d')
+    self.assertEqual(
+      parser.translate_html_string(
+        '<textarea><script>abcdef</textarea><p>abcdef</p>', wrap=False
+      ),
+      '<textarea><script>abcdef</textarea><p>abc\u200bdef</p>',
+    )
+    self.assertEqual(
+      parser.translate_html_string(
+        '<title><plaintext>abcdef</title><p>abcdef</p>', wrap=False
+      ),
+      '<title><plaintext>abcdef</title><p>abc\u200bdef</p>',
+    )
+    self.assertEqual(
+      parser.translate_html_string(
+        '<textarea>&lt;script&gt;</textarea>abcdef', wrap=False
+      ),
+      '<textarea>&lt;script&gt;</textarea>abc\u200bdef',
+    )
+
+  def test_comment_and_marked_section_variants_do_not_duplicate_tail(self) -> None:
+    parser = _break_before('d')
+    self.assertEqual(
+      parser.translate_html_string('<!-->abcdef', wrap=False), '<!-->abc\u200bdef'
+    )
+    self.assertEqual(
+      parser.translate_html_string('<!--->abcdef', wrap=False), '<!--->abc\u200bdef'
+    )
+    self.assertEqual(
+      parser.translate_html_string('<!-- foo --!>abcdef', wrap=False),
+      '<!-- foo --!>abc\u200bdef',
+    )
+    self.assertEqual(
+      parser.translate_html_string('<!-->a-->abcdef', wrap=False),
+      '<!-->a--&gt;abc\u200bdef',
+    )
+    # Depending on Python version, whitespace-padded closers either close the
+    # comment/marked section or consume to EOF, but must never duplicate the tail.
+    self.assertIn(
+      parser.translate_html_string('<!-- foo -- >abcdef', wrap=False),
+      ('<!-- foo -- >abc\u200bdef', '<!-- foo -- >abcdef'),
+    )
+    self.assertIn(
+      parser.translate_html_string('<![CDATA[foo] ]>abcdef', wrap=False),
+      ('<![CDATA[foo] ]>abc\u200bdef', '<![CDATA[foo] ]>abcdef'),
+    )
