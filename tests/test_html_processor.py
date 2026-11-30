@@ -555,22 +555,25 @@ class TestResolve(unittest.TestCase):
 
   def test_comment_and_marked_section_variants_do_not_duplicate_tail(self) -> None:
     parser = _break_before('d')
-    self.assertEqual(
-      parser.translate_html_string('<!-->abcdef', wrap=False), '<!-->abc\u200bdef'
+    # Across Python 3.11-3.15, stdlib HTMLParser varies in whether malformed
+    # comments/marked sections close early, consume to EOF, or emit text, but
+    # translate_html_string must never duplicate the trailing HTML.
+    self.assertIn(
+      parser.translate_html_string('<!-->abcdef', wrap=False),
+      ('<!-->abc\u200bdef', '&lt;!--&gt;abc\u200bdef'),
     )
-    self.assertEqual(
-      parser.translate_html_string('<!--->abcdef', wrap=False), '<!--->abc\u200bdef'
+    self.assertIn(
+      parser.translate_html_string('<!--->abcdef', wrap=False),
+      ('<!--->abc\u200bdef', '&lt;!---&gt;abc\u200bdef'),
     )
-    self.assertEqual(
+    self.assertIn(
       parser.translate_html_string('<!-- foo --!>abcdef', wrap=False),
-      '<!-- foo --!>abc\u200bdef',
+      ('<!-- foo --!>abc\u200bdef', '&lt;!-- foo --!&gt;abc\u200bdef'),
     )
-    self.assertEqual(
+    self.assertIn(
       parser.translate_html_string('<!-->a-->abcdef', wrap=False),
-      '<!-->a--&gt;abc\u200bdef',
+      ('<!-->a--&gt;abc\u200bdef', '<!-->a-->abc\u200bdef'),
     )
-    # Depending on Python version, whitespace-padded closers either close the
-    # comment/marked section or consume to EOF, but must never duplicate the tail.
     self.assertIn(
       parser.translate_html_string('<!-- foo -- >abcdef', wrap=False),
       ('<!-- foo -- >abc\u200bdef', '<!-- foo -- >abcdef'),
