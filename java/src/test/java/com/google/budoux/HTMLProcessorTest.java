@@ -121,7 +121,7 @@ public class HTMLProcessorTest {
     Parser parser = breakBefore("d");
     String html = "abcdef</p>";
     String result = HTMLProcessor.translate(parser, html, "<wbr>", true);
-    assertEquals(this.wrap("abc<wbr>def<p></p>"), result);
+    assertEquals(this.wrap("abc<wbr>def") + "<p></p>", result);
   }
 
   @Test
@@ -146,7 +146,7 @@ public class HTMLProcessorTest {
     Parser parser = breakBefore("g");
     String html = "<pre>abcde</pre>fghi";
     String result = HTMLProcessor.translate(parser, html, "<wbr>", true);
-    assertEquals(this.wrap("<pre>abcde</pre>f<wbr>ghi"), result);
+    assertEquals("<pre>abcde</pre>" + this.wrap("f<wbr>ghi"), result);
   }
 
   @Test
@@ -178,7 +178,7 @@ public class HTMLProcessorTest {
     Parser parser = new Parser(Collections.emptyMap());
     String html = "abcdef";
     String result = HTMLProcessor.translate(parser, html, "<wbr>", true);
-    assertEquals(this.wrap("abcdef"), result);
+    assertEquals("abcdef", result);
   }
 
   @Test
@@ -211,7 +211,7 @@ public class HTMLProcessorTest {
     Parser parser = breakBefore("d");
     String html = "<ul><li>abc</li>\n<li>def</li></ul>";
     String result = HTMLProcessor.translate(parser, html, "<wbr>", true);
-    assertEquals(this.wrap("<ul><li>abc</li>\n<li>def</li></ul>"), result);
+    assertEquals("<ul><li>abc</li>\n<li>def</li></ul>", result);
   }
 
   @Test
@@ -219,7 +219,7 @@ public class HTMLProcessorTest {
     Parser parser = breakAfter("c");
     String html = "<ul><li>abc</li>\n<li>def</li></ul>";
     String result = HTMLProcessor.translate(parser, html, "<wbr>", true);
-    assertEquals(this.wrap("<ul><li>abc</li>\n<li>def</li></ul>"), result);
+    assertEquals("<ul><li>abc</li>\n<li>def</li></ul>", result);
   }
 
   @Test
@@ -307,7 +307,7 @@ public class HTMLProcessorTest {
     Parser parser = breakBefore("天");
     String html = "今日は<br>天気です。";
     String result = HTMLProcessor.translate(parser, html, "<wbr>", true);
-    assertEquals(this.wrap("今日は<br>天気です。"), result);
+    assertEquals("今日は<br>天気です。", result);
   }
 
   @Test
@@ -315,7 +315,7 @@ public class HTMLProcessorTest {
     Parser parser = breakAfter("c");
     String html = "abc<br>";
     String result = HTMLProcessor.translate(parser, html, "<wbr>", true);
-    assertEquals(this.wrap("abc<br>"), result);
+    assertEquals("abc<br>", result);
   }
 
   @Test
@@ -472,7 +472,102 @@ public class HTMLProcessorTest {
         "<svg><![CDATA[abcdef]]></svg>abc\u200bdef",
         parser.translateHTMLString("<svg><![CDATA[abcdef]]></svg>abcdef", false));
     assertEquals("", parser.translateHTMLString("", false));
-    assertEquals(this.wrap(""), parser.translateHTMLString("", true));
+    assertEquals("", parser.translateHTMLString("", true));
+  }
+
+  @Test
+  public void testApplyStyleHtml5CompliantStyling() {
+    Parser parser = breakBefore("a");
+    String style = HTMLProcessor.STYLE;
+
+    // Empty, whitespace-only, comment-only, and single-phrase inputs are not wrapped in bare spans.
+    assertEquals("", parser.translateHTMLString("", true));
+    assertEquals("   ", parser.translateHTMLString("   ", true));
+    assertEquals("<!-- note -->", parser.translateHTMLString("<!-- note -->", true));
+    assertEquals("xyz", parser.translateHTMLString("xyz", true));
+    assertEquals("xyz<br>", parser.translateHTMLString("xyz<br>", true));
+    assertEquals("<p>xyz</p>", parser.translateHTMLString("<p>xyz</p>", true));
+    assertEquals("<p>xyz<br></p>", parser.translateHTMLString("<p>xyz<br></p>", true));
+
+    // Pre-existing <wbr> or ZWSP at model boundary still applies block style without duplicating.
+    assertEquals(
+        "<p style=\"" + style + "\">xyz<wbr>abcd</p>",
+        parser.translateHTMLString("<p>xyz<wbr>abcd</p>", true));
+    assertEquals(
+        "<p style=\"" + style + "\">xyz\u200babcd</p>",
+        parser.translateHTMLString("<p>xyz\u200babcd</p>", true));
+
+    // Keep block style even when all model boundaries are suppressed next to whitespace (#659).
+    assertEquals(
+        "<p style=\"" + style + "\">\n  xyz\n  <b>abc</b>\n</p>",
+        parser.translateHTMLString("<p>\n  xyz\n  <b>abc</b>\n</p>", true));
+
+    // Plain text and multiple inline elements are wrapped in a styled <span> and stay idempotent.
+    String inlineOnce = parser.translateHTMLString("xyzabcd", true);
+    assertEquals(this.wrap("xyz\u200babcd"), inlineOnce);
+    assertEquals(inlineOnce, parser.translateHTMLString(inlineOnce, true));
+
+    String multiInlineOnce = parser.translateHTMLString("<b>xyzabc</b><b>xyzabc</b>", true);
+    assertEquals(this.wrap("<b>xyz\u200babc</b><b>xyz\u200babc</b>"), multiInlineOnce);
+    assertEquals(multiInlineOnce, parser.translateHTMLString(multiInlineOnce, true));
+
+    // Boundary comments and surrounding whitespace stay outside top-level inline <span> wrappers.
+    assertEquals(
+        "<!-- head -->" + this.wrap("xyz\u200babcd") + "<!-- tail -->",
+        parser.translateHTMLString("<!-- head -->xyzabcd<!-- tail -->", true));
+    assertEquals(
+        "\n  "
+            + this.wrap("<b>xyz\u200babc</b>")
+            + "\n  <p style=\""
+            + style
+            + "\">xyz\u200babcd</p>\n",
+        parser.translateHTMLString("\n  <b>xyzabc</b>\n  <p>xyzabcd</p>\n", true));
+
+    // Single block element receives inline style merged cleanly without an outer <span>.
+    String singleBlock = "\n  <p class=\"foo\" style=\"color: red\">xyzabcd</p>\n";
+    String expectedSingleBlock =
+        "\n  <p class=\"foo\" style=\"color: red; " + style + "\">xyz\u200babcd</p>\n";
+    String once = parser.translateHTMLString(singleBlock, true);
+    assertEquals(expectedSingleBlock, once);
+    assertEquals(expectedSingleBlock, parser.translateHTMLString(once, true));
+
+    // Existing trailing semicolon in style attribute is handled without double semicolons.
+    assertEquals(
+        "<p style=\"color: red; " + style + "\">xyz\u200babcd</p>",
+        parser.translateHTMLString("<p style=\"color: red;\">xyzabcd</p>", true));
+
+    // Multiple block elements each receive style directly without an invalid outer <span>.
+    assertEquals(
+        "<p style=\"" + style + "\">xyz\u200babcd</p><p style=\"" + style + "\">xyz\u200babcd</p>",
+        parser.translateHTMLString("<p>xyzabcd</p><p>xyzabcd</p>", true));
+
+    // Nested blocks only apply style to the inner block containing segmented text, not outer <div>.
+    assertEquals(
+        "<div><p style=\"" + style + "\">xyz\u200babcd</p></div>",
+        parser.translateHTMLString("<div><p>xyzabcd</p></div>", true));
+    assertEquals(
+        "<div>\n  <p style=\"" + style + "\">xyz\u200babcd</p>\n</div>",
+        parser.translateHTMLString("<div>\n  <p>xyzabcd</p>\n</div>", true));
+
+    Parser breakEvery = breakEverywhere();
+    assertEquals(
+        "<div style=\""
+            + style
+            + "\">a\u200bb<div style=\""
+            + style
+            + "\">c\u200bd</div>e\u200bf</div>",
+        breakEvery.translateHTMLString("<div>ab<div>cd</div>ef</div>", true));
+
+    // Mixed top-level inline runs and block elements wrap only the inline runs in <span>.
+    String mixedOnce = parser.translateHTMLString("xyzabcd<p>xyzabcd</p>xyzabcd", true);
+    assertEquals(
+        this.wrap("xyz\u200babcd")
+            + "<p style=\""
+            + style
+            + "\">xyz\u200babcd</p>"
+            + this.wrap("xyz\u200babcd"),
+        mixedOnce);
+    assertEquals(mixedOnce, parser.translateHTMLString(mixedOnce, true));
   }
 
   @Test

@@ -348,10 +348,11 @@ public class Parser {
   }
 
   /**
-   * Translates an HTML string with phrases wrapped in no-breaking markup.
+   * Translates an HTML string with phrases separated for semantic line breaks and inline wrapping
+   * styles applied.
    *
    * @param html an HTML string.
-   * @return the translated HTML string with no-breaking markup.
+   * @return the translated HTML string.
    */
   public String translateHTMLString(String html) {
     return translateHTMLString(html, true);
@@ -360,11 +361,14 @@ public class Parser {
   /**
    * Translates an HTML string with phrases separated for semantic line breaks.
    *
+   * <p>When {@code applyStyle} is {@code true}, block-level elements receive inline wrapping styles
+   * directly and top-level inline runs are wrapped in a styled {@code <span>} element as needed.
+   *
    * @param html an HTML string.
-   * @param wrap whether to wrap the output in a span element with inline styles.
+   * @param applyStyle whether to apply inline wrapping styles.
    * @return the translated HTML string.
    */
-  public String translateHTMLString(String html, boolean wrap) {
-    return HTMLProcessor.translate(this, html, "\u200b", wrap);
+  public String translateHTMLString(String html, boolean applyStyle) {
+    return HTMLProcessor.translate(this, html, "\u200b", applyStyle);
   }
 }

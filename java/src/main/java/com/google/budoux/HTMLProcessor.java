@@ -18,18 +18,19 @@ package com.google.budoux;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.CDataNode;
+import org.jsoup.nodes.Comment;
 import org.jsoup.nodes.Document;
+import org.jsoup.nodes.DocumentType;
 import org.jsoup.nodes.Element;
 import org.jsoup.nodes.Node;
 import org.jsoup.nodes.TextNode;
+import org.jsoup.nodes.XmlDeclaration;
 
 /**
  * Processes HTML inputs into semantic line-broken HTML using Jsoup's DOM tree.
@@ -42,9 +43,6 @@ final class HTMLProcessor {
   static final String STYLE = "word-break: keep-all; overflow-wrap: anywhere;";
 
   private static final char ZWSP = '\u200b';
-  private static final Set<String> BLOCK_SKIP_NODES =
-      Collections.unmodifiableSet(
-          new HashSet<>(Arrays.asList("LISTING", "PLAINTEXT", "PRE", "XMP")));
 
   private enum DomAction {
     INLINE,
@@ -76,6 +74,12 @@ final class HTMLProcessor {
       return DomAction.BLOCK;
     }
     return DomAction.INLINE;
+  }
+
+  private static boolean isBlockBoundaryElement(Element element) {
+    String tag = element.normalName().toUpperCase(Locale.ENGLISH);
+    return HtmlSpec.INSTANCE.blockNodes.contains(tag)
+        || HtmlSpec.INSTANCE.blockSkipNodes.contains(tag);
   }
 
   private static boolean isSpace(int codePoint) {
@@ -145,9 +149,27 @@ final class HTMLProcessor {
     }
   }
 
+  /** Tracks a contiguous run of non-block top-level child nodes directly under {@code <body>}. */
+  private static final class TopLevelInlineGroup {
+    final Node prevBlockSibling;
+    Node nextBlockSibling;
+    boolean needsSpanWrapper = false;
+
+    TopLevelInlineGroup(Node prevBlockSibling) {
+      this.prevBlockSibling = prevBlockSibling;
+    }
+  }
+
   /** Represents an inline formatting unit (paragraph) collected for phrase segmentation. */
   private static final class Paragraph {
+    final Element blockElement;
+    final TopLevelInlineGroup topLevelGroup;
     final List<NodeOrText> nodes = new ArrayList<>();
+
+    Paragraph(Element blockElement, TopLevelInlineGroup topLevelGroup) {
+      this.blockElement = blockElement;
+      this.topLevelGroup = topLevelGroup;
+    }
 
     boolean isEmpty() {
       return nodes.isEmpty();
@@ -203,45 +225,62 @@ final class HTMLProcessor {
 
   /** Mutable pointer to the active {@link Paragraph} within a block formatting context. */
   private static final class ParagraphContext {
-    Paragraph current = new Paragraph();
+    final Element blockElement;
+    final TopLevelInlineGroup topLevelGroup;
+    Paragraph current;
+
+    ParagraphContext(Element blockElement, TopLevelInlineGroup topLevelGroup) {
+      this.blockElement = blockElement;
+      this.topLevelGroup = topLevelGroup;
+      this.current = new Paragraph(blockElement, topLevelGroup);
+    }
 
     void flushInto(List<Paragraph> out) {
       if (!current.isEmpty()) {
         out.add(current);
-        current = new Paragraph();
+        current = new Paragraph(blockElement, topLevelGroup);
       }
     }
   }
 
   /**
-   * Translates an HTML fragment string with semantic line-break separators and optional span
-   * wrapping.
+   * Translates an HTML fragment string with semantic line-break separators and optional block
+   * styling.
    *
    * @param parser the BudouX {@link Parser} instance.
    * @param html the input HTML string.
    * @param separator the separator string (plain text such as {@code "\u200b"} or HTML markup such
    *     as {@code "<wbr>"}).
-   * @param wrap whether to wrap the output in a {@code <span>} element with inline styles.
+   * @param applyStyle whether to apply wrapping CSS styles (directly onto block elements or via
+   *     {@code <span>} around top-level inline runs).
    * @return the processed HTML string.
    */
-  static String translate(Parser parser, String html, String separator, boolean wrap) {
+  static String translate(Parser parser, String html, String separator, boolean applyStyle) {
+    if (html.isEmpty()) {
+      return "";
+    }
     Document doc = Jsoup.parseBodyFragment(html);
     doc.outputSettings().prettyPrint(false).charset(StandardCharsets.UTF_8);
 
     Element body = doc.body();
     List<Paragraph> paragraphs = new ArrayList<>();
-    collectFromElement(body, null, false, paragraphs);
+    List<TopLevelInlineGroup> topLevelGroups = new ArrayList<>();
+    collectFromBody(body, paragraphs, topLevelGroups);
 
     List<Node> nodeSeparatorPrototype = parseSeparatorIfElement(separator, body);
     for (Paragraph paragraph : paragraphs) {
-      applyToParagraph(parser, paragraph, separator, nodeSeparatorPrototype);
+      applyToParagraph(parser, paragraph, separator, nodeSeparatorPrototype, applyStyle);
     }
 
-    String resolved = body.html();
-    if (!wrap) {
-      return resolved;
+    if (applyStyle) {
+      for (TopLevelInlineGroup group : topLevelGroups) {
+        if (group.needsSpanWrapper) {
+          wrapTopLevelInlineGroup(doc, body, group);
+        }
+      }
     }
-    return String.format("<span style=\"%s\">%s</span>", STYLE, resolved);
+
+    return body.html();
   }
 
   private static List<Node> parseSeparatorIfElement(String separator, Element context) {
@@ -257,6 +296,36 @@ final class HTMLProcessor {
     return null;
   }
 
+  private static void collectFromBody(
+      Element body, List<Paragraph> outParagraphs, List<TopLevelInlineGroup> outGroups) {
+    TopLevelInlineGroup activeGroup = null;
+    ParagraphContext inlineContext = null;
+    Node lastBlockSibling = null;
+
+    for (Node child : body.childNodes()) {
+      if (child instanceof Element && isBlockBoundaryElement((Element) child)) {
+        if (inlineContext != null) {
+          inlineContext.flushInto(outParagraphs);
+          activeGroup.nextBlockSibling = child;
+          inlineContext = null;
+          activeGroup = null;
+        }
+        lastBlockSibling = child;
+        collectFromElement((Element) child, null, false, outParagraphs);
+      } else {
+        if (activeGroup == null) {
+          activeGroup = new TopLevelInlineGroup(lastBlockSibling);
+          outGroups.add(activeGroup);
+          inlineContext = new ParagraphContext(null, activeGroup);
+        }
+        collectFromChildNode(child, inlineContext, false, outParagraphs);
+      }
+    }
+    if (inlineContext != null) {
+      inlineContext.flushInto(outParagraphs);
+    }
+  }
+
   private static void collectFromElement(
       Element element,
       ParagraphContext parentContext,
@@ -265,7 +334,8 @@ final class HTMLProcessor {
     DomAction action = actionForElement(element);
     if (action == DomAction.SKIP) {
       if (parentContext != null
-          && BLOCK_SKIP_NODES.contains(element.normalName().toUpperCase(Locale.ENGLISH))) {
+          && HtmlSpec.INSTANCE.blockSkipNodes.contains(
+              element.normalName().toUpperCase(Locale.ENGLISH))) {
         parentContext.flushInto(outParagraphs);
       }
       return;
@@ -288,7 +358,7 @@ final class HTMLProcessor {
       parentContext.flushInto(outParagraphs);
     }
 
-    ParagraphContext ctx = isNewBlock ? new ParagraphContext() : parentContext;
+    ParagraphContext ctx = isNewBlock ? new ParagraphContext(element, null) : parentContext;
     boolean childNoBreak = inNoBreak || action == DomAction.NO_BREAK;
 
     for (Node child : element.childNodes()) {
@@ -319,7 +389,11 @@ final class HTMLProcessor {
   }
 
   private static void applyToParagraph(
-      Parser parser, Paragraph paragraph, String separator, List<Node> nodeSeparatorPrototype) {
+      Parser parser,
+      Paragraph paragraph,
+      String separator,
+      List<Node> nodeSeparatorPrototype,
+      boolean shouldApplyBlockStyle) {
     if (!paragraph.hasSplittableNode()) {
       return;
     }
@@ -353,6 +427,14 @@ final class HTMLProcessor {
     if (!adjustedBoundaries.isEmpty()) {
       adjustedBoundaries.add(text.length() + 1);
       splitNodes(paragraph.nodes, adjustedBoundaries, separator, nodeSeparatorPrototype);
+    }
+
+    if (shouldApplyBlockStyle) {
+      if (paragraph.topLevelGroup != null) {
+        paragraph.topLevelGroup.needsSpanWrapper = true;
+      } else if (paragraph.blockElement != null) {
+        mergeStyle(paragraph.blockElement);
+      }
     }
   }
 
@@ -409,5 +491,76 @@ final class HTMLProcessor {
     for (NodeOrText node : nodes) {
       node.split(textSeparator, nodeSeparatorPrototype);
     }
+  }
+
+  private static boolean hasWrapStyle(String style) {
+    String lower = style.toLowerCase(Locale.ENGLISH);
+    return lower.contains("word-break") && lower.contains("overflow-wrap");
+  }
+
+  private static void mergeStyle(Element element) {
+    String existing = element.attr("style").trim();
+    if (existing.isEmpty()) {
+      element.attr("style", STYLE);
+      return;
+    }
+    if (hasWrapStyle(existing)) {
+      return;
+    }
+    String delimiter = existing.endsWith(";") ? " " : "; ";
+    element.attr("style", existing + delimiter + STYLE);
+  }
+
+  private static void wrapTopLevelInlineGroup(
+      Document doc, Element body, TopLevelInlineGroup group) {
+    List<Node> groupNodes = new ArrayList<>();
+    boolean collecting = group.prevBlockSibling == null;
+    for (Node child : body.childNodes()) {
+      if (!collecting) {
+        if (child == group.prevBlockSibling) {
+          collecting = true;
+        }
+        continue;
+      }
+      if (child == group.nextBlockSibling) {
+        break;
+      }
+      groupNodes.add(child);
+    }
+    if (groupNodes.isEmpty()) {
+      return;
+    }
+    int start = 0;
+    int end = groupNodes.size() - 1;
+    while (start <= end && isIgnorableBoundaryNode(groupNodes.get(start))) {
+      start++;
+    }
+    while (end >= start && isIgnorableBoundaryNode(groupNodes.get(end))) {
+      end--;
+    }
+    if (start > end) {
+      return;
+    }
+    if (start == end && groupNodes.get(start) instanceof Element) {
+      Element singleElement = (Element) groupNodes.get(start);
+      if ("span".equals(singleElement.normalName()) && hasWrapStyle(singleElement.attr("style"))) {
+        return;
+      }
+    }
+    Element wrapper = doc.createElement("span");
+    wrapper.attr("style", STYLE);
+    groupNodes.get(start).before(wrapper);
+    for (int i = start; i <= end; i++) {
+      wrapper.appendChild(groupNodes.get(i));
+    }
+  }
+
+  private static boolean isIgnorableBoundaryNode(Node node) {
+    if (node instanceof TextNode && !(node instanceof CDataNode)) {
+      return isAllSpaces(((TextNode) node).getWholeText());
+    }
+    return node instanceof Comment
+        || node instanceof DocumentType
+        || node instanceof XmlDeclaration;
   }
 }
