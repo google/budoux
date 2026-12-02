@@ -20,10 +20,20 @@ minimal rules are kept out of the cross-language `html_spec.json`.
 
 import re
 
-# Raw-text elements whose content must not be parsed as markup or split.
+# Raw-text and RCDATA elements whose content must not be parsed as markup or split.
 RAWTEXT_CLOSABLE_PATTERNS: dict[str, re.Pattern[str]] = {
   tag: re.compile(rf'</{tag}(?=[\t\n\r\f />])', re.IGNORECASE | re.ASCII)
-  for tag in ('script', 'style', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript')
+  for tag in (
+    'script',
+    'style',
+    'xmp',
+    'iframe',
+    'noembed',
+    'noframes',
+    'noscript',
+    'textarea',
+    'title',
+  )
 }
 
 # `<plaintext>` consumes all remaining input as raw text without a closing tag.
