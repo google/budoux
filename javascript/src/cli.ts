@@ -30,12 +30,15 @@ const defaultParsers = loadDefaultParsers();
 export const cli = (argv: string[]) => {
   const program = new Command('budoux');
 
-  program.usage('[-h] [-H] [-d STR] [-s STR] [-m JSON] [-l LANG] [-V] [TXT]');
+  program.usage(
+    '[-h] [-H] [--no-style] [-d STR] [-s STR] [-m JSON] [-l LANG] [-V] [TXT]'
+  );
   program.description(
     'BudouX is the successor to Budou, the machine learning powered line break organizer tool.'
   );
   program
     .option('-H, --html', 'HTML mode', false)
+    .option('--no-style', 'do not apply inline wrapping styles in HTML mode')
     .option(
       '-d, --delim <str>',
       'output sentence delimiter in TEXT mode',
@@ -58,8 +61,9 @@ export const cli = (argv: string[]) => {
   program.parse(argv);
 
   const options = program.opts();
-  const {lang, model, delim, sep, html} = options as {
+  const {lang, model, delim, sep, html, style} = options as {
     html: boolean;
+    style: boolean;
     delim: string;
     sep: string;
     model?: string;
@@ -88,12 +92,12 @@ export const cli = (argv: string[]) => {
         stdin += line + '\n';
       });
       process.stdin.on('end', () => {
-        outputParsedTexts(parser, html, delim, sep, [stdin]);
+        outputParsedTexts(parser, html, style, delim, sep, [stdin]);
       });
       break;
     }
     case 1: {
-      outputParsedTexts(parser, html, delim, sep, args);
+      outputParsedTexts(parser, html, style, delim, sep, args);
       break;
     }
     default: {
@@ -108,6 +112,7 @@ export const cli = (argv: string[]) => {
  * Run the command line interface program.
  * @param parser A parser.
  * @param html A flag of html output mode.
+ * @param applyStyle Whether to apply inline wrapping styles in HTML mode.
  * @param delim A delimiter to separate output sentence.
  * @param sep A separator to separate output phrases.
  * @param args string array to parse. Array should have only one element.
@@ -115,13 +120,14 @@ export const cli = (argv: string[]) => {
 const outputParsedTexts = (
   parser: HTMLProcessingParser,
   html: boolean,
+  applyStyle: boolean,
   delim: string,
   sep: string,
   args: string[]
 ) => {
   if (html) {
     const text = args[0];
-    const output = parser.translateHTMLString(text);
+    const output = parser.translateHTMLString(text, applyStyle);
     console.log(output);
   } else {
     const splitedTextsByNewLine = args[0]

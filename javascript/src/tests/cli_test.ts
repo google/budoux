@@ -72,6 +72,20 @@ describe('cli', () => {
     expect(stdout.trim()).toBe(expectedStdOut);
   });
 
+  it('should output HTML without inline styles when execute budoux command with -H and --no-style.', async () => {
+    const inputText = '<p>今日は天気です。</p><p>明日は雨かな？</p>';
+    const argv = ['-H', '--no-style', inputText];
+    const expectedStdOut =
+      '<p>今日は\u200B天気です。</p><p>明日は\u200B雨かな？</p>';
+    const {stdout} = await runCli(argv);
+    expect(stdout.trim()).toBe(expectedStdOut);
+  });
+
+  it('should output plain text with ZWSP without inline styles when execute budoux command with --html --no-style via stdin.', async () => {
+    const {stdout} = await runCli(['--html', '--no-style'], '今日は天気です。');
+    expect(stdout.trim()).toBe('今日は\u200B天気です。');
+  });
+
   it('should output the separated sentence with custom model when execute budoux command with --model option.', async () => {
     const inputText = 'abcdeabcd';
     const customModelPath = path.resolve(
