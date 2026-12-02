@@ -348,15 +348,7 @@ class _TokenTreeBuilder(HTMLParser):
       elif not data and self._source.startswith('->', pos + 4):
         raw = self._source[pos : pos + 6]
       else:
-        bogus_close = pos + 2 + len(data)
-        if (
-          self._source.startswith(data, pos + 2)
-          and bogus_close < len(self._source)
-          and self._source[bogus_close] == '>'
-        ):
-          raw = self._source[pos : bogus_close + 1]
-        else:
-          raw = self._source[pos:]
+        raw = self._source[pos:]
     else:
       gt_idx = self._source.find('>', pos)
       raw = self._source[pos : gt_idx + 1] if gt_idx >= 0 else self._source[pos:]

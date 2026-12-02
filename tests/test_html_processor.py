@@ -14,6 +14,7 @@
 "Tests the HTML Processor."
 
 import unittest
+from html.parser import HTMLParser
 
 from budoux import html_processor
 from budoux.parser import Parser
@@ -555,30 +556,64 @@ class TestResolve(unittest.TestCase):
 
   def test_comment_and_marked_section_variants_do_not_duplicate_tail(self) -> None:
     parser = _break_before('d')
-    # Across Python 3.11-3.15, stdlib HTMLParser varies in whether malformed
-    # comments/marked sections close early, consume to EOF, or emit text, but
-    # translate_html_string must never duplicate the trailing HTML.
-    self.assertIn(
+
+    def _probe(markup: str) -> list[tuple[str, str]]:
+      class _Probe(HTMLParser):
+        def __init__(self) -> None:
+          super().__init__(convert_charrefs=False)
+          self.events: list[tuple[str, str]] = []
+
+        def handle_comment(self, data: str) -> None:
+          self.events.append(('comment', data))
+
+        def handle_data(self, data: str) -> None:
+          self.events.append(('data', data))
+
+        def unknown_decl(self, data: str) -> None:
+          self.events.append(('unknown_decl', data))
+
+      probe = _Probe()
+      probe.feed(markup)
+      probe.close()
+      return probe.events
+
+    # Stdlib HTMLParser behavior on malformed comments and marked sections varies
+    # across both minor and patch releases (GH-135664, GH-135665, GH-153007).
+    # Probe the active HTMLParser to assert the exact expected output for this
+    # runtime rather than accepting multiple outputs unconditionally.
+    self.assertEqual(
       parser.translate_html_string('<!-->abcdef', wrap=False),
-      ('<!-->abc\u200bdef', '&lt;!--&gt;abc\u200bdef'),
+      '<!-->abc\u200bdef'
+      if ('comment', '') in _probe('<!-->abcdef')
+      else '&lt;!--&gt;abc\u200bdef',
     )
-    self.assertIn(
+    self.assertEqual(
       parser.translate_html_string('<!--->abcdef', wrap=False),
-      ('<!--->abc\u200bdef', '&lt;!---&gt;abc\u200bdef'),
+      '<!--->abc\u200bdef'
+      if ('comment', '') in _probe('<!--->abcdef')
+      else '&lt;!---&gt;abc\u200bdef',
     )
-    self.assertIn(
+    self.assertEqual(
       parser.translate_html_string('<!-- foo --!>abcdef', wrap=False),
-      ('<!-- foo --!>abc\u200bdef', '&lt;!-- foo --!&gt;abc\u200bdef'),
+      '<!-- foo --!>abc\u200bdef'
+      if ('comment', ' foo ') in _probe('<!-- foo --!>abcdef')
+      else '&lt;!-- foo --!&gt;abc\u200bdef',
     )
-    self.assertIn(
+    self.assertEqual(
       parser.translate_html_string('<!-->a-->abcdef', wrap=False),
-      ('<!-->a--&gt;abc\u200bdef', '<!-->a-->abc\u200bdef'),
+      '<!-->a--&gt;abc\u200bdef'
+      if ('comment', '') in _probe('<!-->a-->abcdef')
+      else '<!-->a-->abc\u200bdef',
     )
-    self.assertIn(
+    self.assertEqual(
       parser.translate_html_string('<!-- foo -- >abcdef', wrap=False),
-      ('<!-- foo -- >abc\u200bdef', '<!-- foo -- >abcdef'),
+      '<!-- foo -- >abc\u200bdef'
+      if ('data', 'abcdef') in _probe('<!-- foo -- >abcdef')
+      else '<!-- foo -- >abcdef',
     )
-    self.assertIn(
+    self.assertEqual(
       parser.translate_html_string('<![CDATA[foo] ]>abcdef', wrap=False),
-      ('<![CDATA[foo] ]>abc\u200bdef', '<![CDATA[foo] ]>abcdef'),
+      '<![CDATA[foo] ]>abc\u200bdef'
+      if ('data', 'abcdef') in _probe('<![CDATA[foo] ]>abcdef')
+      else '<![CDATA[foo] ]>abcdef',
     )
