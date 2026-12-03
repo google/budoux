@@ -17,7 +17,8 @@
 import {htmlSpec} from './data/html_spec.js';
 
 const INVISIBLE_FORMAT_CHARS = new Set(htmlSpec.invisible_format_chars);
-const COMBINING_MARK = /^\p{M}$/u;
+// biome-ignore lint/complexity/useRegexLiterals: Avoid ES2018 Unicode property escape literal syntax for ES2017 target compatibility.
+const COMBINING_MARK = new RegExp('^\\p{M}$', 'u');
 const ZWJ = '\u200d';
 
 // Characters outside General_Category M that UAX #29 still keeps in the cluster
