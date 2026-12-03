@@ -18,6 +18,7 @@ package com.google.budoux;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -130,7 +131,7 @@ final class HTMLProcessor {
       if (!canSplit() || chunks.size() <= 1) {
         return;
       }
-      if (nodeSeparatorPrototype == null) {
+      if (nodeSeparatorPrototype.isEmpty()) {
         textNode.text(String.join(textSeparator, chunks));
         return;
       }
@@ -285,7 +286,7 @@ final class HTMLProcessor {
 
   private static List<Node> parseSeparatorIfElement(String separator, Element context) {
     if (separator.indexOf('<') < 0) {
-      return null;
+      return Collections.emptyList();
     }
     List<Node> parsed = org.jsoup.parser.Parser.parseFragment(separator, context, "");
     for (Node node : parsed) {
@@ -293,7 +294,7 @@ final class HTMLProcessor {
         return parsed;
       }
     }
-    return null;
+    return Collections.emptyList();
   }
 
   private static void collectFromBody(
@@ -543,7 +544,7 @@ final class HTMLProcessor {
     }
     if (start == end && groupNodes.get(start) instanceof Element) {
       Element singleElement = (Element) groupNodes.get(start);
-      if ("span".equals(singleElement.normalName()) && hasWrapStyle(singleElement.attr("style"))) {
+      if (singleElement.normalName().equals("span") && hasWrapStyle(singleElement.attr("style"))) {
         return;
       }
     }
