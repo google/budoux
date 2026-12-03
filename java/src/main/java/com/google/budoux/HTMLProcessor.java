@@ -45,6 +45,48 @@ final class HTMLProcessor {
 
   private static final char ZWSP = '\u200b';
 
+  private HTMLProcessor() {}
+
+  /**
+   * Translates an HTML fragment string with semantic line-break separators and optional block
+   * styling.
+   *
+   * @param parser the BudouX {@link Parser} instance.
+   * @param html the input HTML string.
+   * @param separator the separator string (plain text such as {@code "\u200b"} or HTML markup such
+   *     as {@code "<wbr>"}).
+   * @param applyStyle whether to apply wrapping CSS styles (directly onto block elements or via
+   *     {@code <span>} around top-level inline runs).
+   * @return the processed HTML string.
+   */
+  static String translate(Parser parser, String html, String separator, boolean applyStyle) {
+    if (html.isEmpty()) {
+      return "";
+    }
+    Document doc = Jsoup.parseBodyFragment(html);
+    doc.outputSettings().prettyPrint(false).charset(StandardCharsets.UTF_8);
+
+    Element body = doc.body();
+    List<Paragraph> paragraphs = new ArrayList<>();
+    List<TopLevelInlineGroup> topLevelGroups = new ArrayList<>();
+    collectFromBody(body, paragraphs, topLevelGroups);
+
+    List<Node> nodeSeparatorPrototype = parseSeparatorIfElement(separator, body);
+    for (Paragraph paragraph : paragraphs) {
+      applyToParagraph(parser, paragraph, separator, nodeSeparatorPrototype, applyStyle);
+    }
+
+    if (applyStyle) {
+      for (TopLevelInlineGroup group : topLevelGroups) {
+        if (group.needsSpanWrapper) {
+          wrapTopLevelInlineGroup(doc, body, group);
+        }
+      }
+    }
+
+    return body.html();
+  }
+
   private enum DomAction {
     INLINE,
     BLOCK,
@@ -53,8 +95,6 @@ final class HTMLProcessor {
     BREAK,
     BREAK_OPPORTUNITY
   }
-
-  private HTMLProcessor() {}
 
   private static DomAction actionForElement(Element element) {
     String tag = element.normalName().toUpperCase(Locale.ENGLISH);
@@ -242,46 +282,6 @@ final class HTMLProcessor {
         current = new Paragraph(blockElement, topLevelGroup);
       }
     }
-  }
-
-  /**
-   * Translates an HTML fragment string with semantic line-break separators and optional block
-   * styling.
-   *
-   * @param parser the BudouX {@link Parser} instance.
-   * @param html the input HTML string.
-   * @param separator the separator string (plain text such as {@code "\u200b"} or HTML markup such
-   *     as {@code "<wbr>"}).
-   * @param applyStyle whether to apply wrapping CSS styles (directly onto block elements or via
-   *     {@code <span>} around top-level inline runs).
-   * @return the processed HTML string.
-   */
-  static String translate(Parser parser, String html, String separator, boolean applyStyle) {
-    if (html.isEmpty()) {
-      return "";
-    }
-    Document doc = Jsoup.parseBodyFragment(html);
-    doc.outputSettings().prettyPrint(false).charset(StandardCharsets.UTF_8);
-
-    Element body = doc.body();
-    List<Paragraph> paragraphs = new ArrayList<>();
-    List<TopLevelInlineGroup> topLevelGroups = new ArrayList<>();
-    collectFromBody(body, paragraphs, topLevelGroups);
-
-    List<Node> nodeSeparatorPrototype = parseSeparatorIfElement(separator, body);
-    for (Paragraph paragraph : paragraphs) {
-      applyToParagraph(parser, paragraph, separator, nodeSeparatorPrototype, applyStyle);
-    }
-
-    if (applyStyle) {
-      for (TopLevelInlineGroup group : topLevelGroups) {
-        if (group.needsSpanWrapper) {
-          wrapTopLevelInlineGroup(doc, body, group);
-        }
-      }
-    }
-
-    return body.html();
   }
 
   private static List<Node> parseSeparatorIfElement(String separator, Element context) {
@@ -515,18 +515,11 @@ final class HTMLProcessor {
   private static void wrapTopLevelInlineGroup(
       Document doc, Element body, TopLevelInlineGroup group) {
     List<Node> groupNodes = new ArrayList<>();
-    boolean collecting = group.prevBlockSibling == null;
-    for (Node child : body.childNodes()) {
-      if (!collecting) {
-        if (child == group.prevBlockSibling) {
-          collecting = true;
-        }
-        continue;
-      }
-      if (child == group.nextBlockSibling) {
-        break;
-      }
+    Node child =
+        group.prevBlockSibling != null ? group.prevBlockSibling.nextSibling() : body.firstChild();
+    while (child != null && child != group.nextBlockSibling) {
       groupNodes.add(child);
+      child = child.nextSibling();
     }
     if (groupNodes.isEmpty()) {
       return;
