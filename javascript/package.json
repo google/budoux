@@ -1,6 +1,6 @@
 {
   "name": "budoux",
-  "version": "0.10.5",
+  "version": "0.11.0",
   "description": "A small chunk segmenter.",
   "author": "Shuhei Iitsuka",
   "license": "Apache-2.0",

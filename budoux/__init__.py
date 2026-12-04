@@ -15,7 +15,7 @@
 
 from . import html_processor, parser
 
-__version__ = "0.10.5"
+__version__ = "0.11.0"
 
 PARENT_CSS_STYLE = html_processor.PARENT_CSS_STYLE
 Parser = parser.Parser
