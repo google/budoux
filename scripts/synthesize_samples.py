@@ -231,6 +231,7 @@ Your critical mission across three synthesized layers (existing base parser beha
 2. For fluent sentences (is_fluent=True), perform precise boundary polishing and return the perfected string in 'corrected_sentence':
    - Keep quotation framing clean without forcing splits directly after opening brackets or before closing quotes (e.g., maintain '「こんにちは」と▁...' without cutting around quotation marks).
    - If an independent vocabulary word or bunsetsu was improperly fused due to base model deficiencies (e.g., '彼の▁才能はもはや誰にも▁...' where words like 'もはや' lack surrounding breaks), restore clean natural bunsetsu gaps around the word ('彼の▁才能は▁もはや▁誰にも▁...').
+   - Preserve existing base-parser splits outside the target phrase unless there is an obvious broken word, so unrelated parts of the sentence stay consistent with the base corpus.
    - Never alter or remove the canonical splits established inside the targeted phrase itself.
 """
   config = genai.types.GenerateContentConfig(
