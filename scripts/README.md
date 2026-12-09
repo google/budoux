@@ -463,6 +463,11 @@ To remediate a model defect reported in a GitHub issue (e.g., Issue #468):
    - Remove any unsatisfactory candidate lines.
    - Adjust `▁` (U+2581) phrase boundary markers where needed.
    - Add custom sentences if desired.
+   - **Follow the Base-Parser Overlay rule:** When authoring or editing
+     sentences (manually or with an LLM), parse each plain sentence with the
+     current production model first and only modify `▁` boundaries inside or
+     immediately adjacent to the target phrase. Do not freely re-segment
+     unrelated parts of the sentence.
    - **Ensure strict separation between training and test sets:** Do **not**
      include identical entries (or trivial punctuation-only duplicates) in both
      the training dataset (`data/finetuning/<lang>/*.txt`) and the test dataset
@@ -474,12 +479,15 @@ To remediate a model defect reported in a GitHub issue (e.g., Issue #468):
 3. **Save to Fine-Tuning Corpus and Verify Integrity:**
    Save the reviewed file into `data/finetuning/ja/issue_468.txt` and run the
    dataset linter to verify there are no formatting errors or boundary
-   contradictions:
+   contradictions (pass `tmp/splits/knbc_train.txt` when available to also catch
+   contradictions against KNBC):
 
    ```bash
    mkdir -p data/finetuning/ja
    cp staging_468.txt data/finetuning/ja/issue_468.txt
    python scripts/lint_data.py
+   # Optional cross-check against KNBC once tmp/splits exists:
+   python scripts/lint_data.py data/finetuning/ja tmp/splits/knbc_train.txt
    ```
 
 4. **Run Retraining Pipeline:**
@@ -490,3 +498,13 @@ To remediate a model defect reported in a GitHub issue (e.g., Issue #468):
    ```bash
    python scripts/run_training_pipeline.py --lang=ja --iter=200000 --split-dir=tmp/splits
    ```
+
+5. **Review Before Opening a PR:**
+   Aggregate metrics on a small holdout set can hide collateral boundary flips
+   on overlapping n-grams. Before opening a PR:
+   - Prefer batching multiple accumulated quality issues into periodic retrains
+     rather than retraining on every single bug report.
+   - Include contrastive sentences alongside target fixes to preserve boundary
+     balance on shared particles and n-grams.
+   - Include Before / After segmentation examples (and sentence-level fixed or
+     regressed diffs on the holdout split) in the PR description.
