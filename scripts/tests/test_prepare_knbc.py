@@ -37,6 +37,76 @@ class TestBreakBeforeSequence(unittest.TestCase):
     self.assertListEqual(result, ['a', 'bca', 'bc', 'def'])
 
 
+class TestPostprocess(unittest.TestCase):
+  def test_koto_deki_splits(self) -> None:
+    chunks = [
+      '決めることができない。',
+      '利用することはできません。',
+      '発見することも出来ていない',
+    ]
+    result = prepare_knbc.postprocess(chunks)
+    self.assertListEqual(
+      result,
+      [
+        '決めることが',
+        'できない。',
+        '利用することは',
+        'できません。',
+        '発見することも',
+        '出来ていない',
+      ],
+    )
+
+  def test_koto_aru_nai_splits(self) -> None:
+    chunks = ['行ったことがある。', '困ることもないので、', '見ることはなかった。']
+    result = prepare_knbc.postprocess(chunks)
+    self.assertListEqual(
+      result,
+      [
+        '行ったことが',
+        'ある。',
+        '困ることも',
+        'ないので、',
+        '見ることは',
+        'なかった。',
+      ],
+    )
+
+  def test_comma_conjunction_splits(self) -> None:
+    chunks = [
+      '伝えられるようになったかもしれませんし、あるいは',
+      '取り入れ、そして',
+      '一部、もしくは',
+      'ものであり、また',
+    ]
+    result = prepare_knbc.postprocess(chunks)
+    self.assertListEqual(
+      result,
+      [
+        '伝えられるようになったかもしれませんし、',
+        'あるいは',
+        '取り入れ、',
+        'そして',
+        '一部、',
+        'もしくは',
+        'ものであり、',
+        'また',
+      ],
+    )
+
+  def test_preserves_lexical_words_and_non_conjunction_commas(self) -> None:
+    chunks = [
+      'ひとこと',
+      'ふでき',
+      'いい、と',
+      '「あ、」と',
+      '２、３回生',
+      '見たのですが、、',
+    ]
+    result = prepare_knbc.postprocess(chunks)
+    self.assertListEqual(result, chunks)
+
+
 class TestKNBCHTMLParser(unittest.TestCase):
   example_html = '''
   <html>

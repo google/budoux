@@ -27,6 +27,7 @@ $ python scripts/prepare_knbc.py KNBC_v1.0_090925_utf8 -o source_knbc.txt
 import argparse
 import os
 import random
+import re
 import sys
 from html.parser import HTMLParser
 from typing import Literal
@@ -119,8 +120,56 @@ def break_before_sequence(chunks: list[str], sequence: str) -> list[str]:
   return chunks
 
 
+# KNP (which annotates KNBC) treats several multi-word functional expressions as
+# a single bunsetsu, producing overly long unbreakable chunks for UI line
+# breaking and introducing label inconsistency within KNBC itself. The patterns
+# below use zero-width lookarounds rather than blind substring matching so that
+# lexical words (e.g. `ひとこと`, `ふでき`) and punctuation-attached particles
+# (e.g. `いい、と`, `「あ、」`, `2、3回生`, `、、`) are never split mid-word.
+
+# Split functional `こと[がはも] + できる/出来る` (e.g. `利用することは▁できません`,
+# `決めることが▁できない`, `発見することも▁出来ていない`). Raw KNBC leaves ~96%
+# of these fused into 10-20 char chunks, conflicting with UI line-breaking
+# expectations and `data/finetuning/ja/history.txt`.
+_KOTO_DEKI_PATTERN = re.compile(r'(?<=こと[がはも])(?=(?:でき|出来))')
+
+# Normalize `こと[がはも] + ある/ない` (e.g. `行われることも▁ある`,
+# `困ることも▁ないので`). Raw KNBC annotates these inconsistently (~29% split vs
+# ~71% unsplit), causing training noise on formal-noun boundaries.
+_KOTO_ARU_NAI_PATTERN = re.compile(
+  r'(?<=こと[がはも])(?=(?:あっ|あり|ある|ない|なか|なく))'
+)
+
+# Repair KNBC chunks that fuse an independent conjunction across a Japanese
+# comma (e.g. `かもしれませんし、あるいは` -> `かもしれませんし、▁あるいは`,
+# `取り入れ、そして` -> `取り入れ、▁そして`). Restricted to standalone
+# conjunctions so quotation particles (`いい、と`), consecutive commas (`、、`),
+# closing quotes (`「あ、」`), and numeral ranges (`2、3回生`) stay intact.
+_COMMA_CONJUNCTION_PATTERN = re.compile(
+  r'(?<=、)(?=(?:あるいは|或いは|もしくは|そして|また))'
+)
+
+
+def break_at_pattern(chunks: list[str], pattern: re.Pattern[str]) -> list[str]:
+  """Breaks chunks at zero-width regex match boundaries.
+
+  Args:
+    chunks (List[str]): Chunks to break.
+    pattern (re.Pattern[str]): Compiled zero-width regex identifying split
+      positions within each chunk.
+
+  Returns:
+    Processed chunks.
+  """
+  result: list[str] = []
+  for chunk in chunks:
+    parts = [part for part in pattern.split(chunk) if part]
+    result.extend(parts)
+  return result
+
+
 def postprocess(chunks: list[str]) -> list[str]:
-  """Applies some processes to modify the extracted chunks.
+  """Applies UI-oriented postprocessing rules to raw KNBC bunsetsu chunks.
 
   Args:
     chunks (List[str]): Source chunks.
@@ -128,8 +177,18 @@ def postprocess(chunks: list[str]) -> list[str]:
   Returns:
     Processed chunks.
   """
+  # Break before full-width opening parentheses so parenthetical clauses can
+  # wrap cleanly at the opening bracket.
   chunks = break_before_sequence(chunks, '（')
+  # Break before the benefactive auxiliary verb `もらう` (e.g. `教えて▁もらう`),
+  # which KNP fuses onto the preceding `-て` verb. All 32 occurrences in KNBC
+  # are valid break points (no mid-word splits like `こもらない`).
   chunks = break_before_sequence(chunks, 'もら')
+  # Break functional `こと[がはも] + できる/ある/ない` expressions.
+  chunks = break_at_pattern(chunks, _KOTO_DEKI_PATTERN)
+  chunks = break_at_pattern(chunks, _KOTO_ARU_NAI_PATTERN)
+  # Break comma-crossing conjunctions caused by KNBC annotation errors.
+  chunks = break_at_pattern(chunks, _COMMA_CONJUNCTION_PATTERN)
   return chunks
 
 
