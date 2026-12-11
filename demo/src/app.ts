@@ -17,10 +17,17 @@
 import DOMPurify from 'dompurify';
 import { HTMLProcessingParser, jaWordModel, loadDefaultParsers } from 'budoux';
 
+const separator = document.createDocumentFragment();
+const marker = document.createElement('span');
+marker.className = 'marker';
+marker.setAttribute('aria-hidden', 'true');
+separator.append(marker, '\u200b');
+
 const parsers = loadDefaultParsers();
 parsers.set('ja_word', new HTMLProcessingParser(jaWordModel));
 for (const parser of parsers.values()) {
   parser.htmlProcessor.className = 'budoux-wrap';
+  parser.htmlProcessor.separator = separator;
 }
 const defaultInputs = new Map([
   ['ja', 'Google の使命は、世界中の情報を<strong>整理</strong>し、<em>世界中の人がアクセス</em>できて使えるようにすることです。'],
@@ -42,20 +49,6 @@ worker.onmessage = (e: MessageEvent) => {
   console.log('response from worker:', e);
 };
 
-
-/**
- * Builds a separator fragment containing a non-selectable boundary marker
- * followed by a zero-width space for line-break opportunities.
- */
-const createSeparatorNode = (): DocumentFragment => {
-  const fragment = document.createDocumentFragment();
-  const marker = document.createElement('span');
-  marker.className = 'marker';
-  marker.setAttribute('aria-hidden', 'true');
-  fragment.appendChild(marker);
-  fragment.appendChild(document.createTextNode('\u200b'));
-  return fragment;
-};
 
 /**
  * Extracts segmented plain text with the given delimiter inserted at each boundary.
@@ -96,7 +89,6 @@ const run = () => {
   worker.postMessage({'sentence': outputContainerElement.textContent, 'model': model});
   const parser = parsers.get(model);
   if (!parser) return;
-  parser.htmlProcessor.separator = createSeparatorNode();
   parser.applyToElement(outputContainerElement);
   updateOutputClasses();
   url.searchParams.set('q', inputTextElement.value);
