@@ -5,13 +5,22 @@
     <meta content="width=device-width, initial-scale=1" name="viewport">
     <title>BudouX demo</title>
     <style>
+      :root {
+        --color-primary: #5e35b1;
+        --color-accent: #88b135;
+        --color-accent-light: #aed581;
+        --output-font-size: 3rem;
+        --marker-width: 2px;
+        --marker-height: 1.25em;
+      }
+
       body {
         font-family: sans-serif;
         margin: 0;
       }
 
       header {
-        background: #5e35b1;
+        background: var(--color-primary);
         color: #fff;
         font-size: 1rem;
         line-height: 3rem;
@@ -27,13 +36,21 @@
       }
 
       header a {
-        color: #aed581;
+        color: var(--color-accent-light);
+      }
+
+      .controls {
+        align-items: center;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.75rem 2.5rem;
       }
 
       .form-item {
-        display: inline-block;
+        align-items: center;
+        display: inline-flex;
+        gap: 0.35rem;
         line-height: 2rem;
-        padding-right: 5rem;
       }
 
       .container {
@@ -50,8 +67,53 @@
       }
 
       #output {
-        font-size: 3rem;
+        font-size: var(--output-font-size);
         margin: 2rem 0;
+      }
+
+      #output.apply-linebreak-css.budoux-wrap,
+      #output.apply-linebreak-css .budoux-wrap {
+        word-break: keep-all;
+        overflow-wrap: anywhere;
+      }
+
+      #output:not(.show-boundaries) .marker {
+        display: none;
+      }
+
+      #copy-button {
+        background: transparent;
+        border: 1px solid #ccc;
+        border-radius: 4px;
+        color: #444;
+        cursor: pointer;
+        font-size: 0.875rem;
+        margin-left: auto;
+        padding: 0.25rem 0.75rem;
+      }
+
+      #copy-button:hover {
+        border-color: var(--color-primary);
+        color: var(--color-primary);
+      }
+
+      .marker {
+        position: relative;
+        display: inline-block;
+        width: 0;
+        height: var(--marker-height);
+        font-size: var(--output-font-size);
+        vertical-align: -0.25em;
+        user-select: none;
+        pointer-events: none;
+      }
+
+      .marker::before {
+        content: '';
+        position: absolute;
+        inset: 0 auto;
+        left: calc(var(--marker-width) / -2);
+        border-left: var(--marker-width) dotted var(--color-accent);
       }
     </style>
   </head>
@@ -80,13 +142,20 @@
         </select>
       </p>
       <textarea id="input"></textarea>
-      <div class="form-item">
-        <label for="fontsize">Font size</label>
-        <input type="range" id="fontsize" min="1" max="8" step="0.1" value="3">
-      </div>
-      <div class="form-item">
-        <label for="separator">Separator</label>
-        <input type="text" id="separator" placeholder="e.g. / or <br>">
+      <div class="controls">
+        <div class="form-item">
+          <label for="fontsize">Font size</label>
+          <input type="range" id="fontsize" min="1" max="8" step="0.1" value="3">
+        </div>
+        <div class="form-item">
+          <input type="checkbox" id="show-boundaries" checked>
+          <label for="show-boundaries">Show boundaries</label>
+        </div>
+        <div class="form-item">
+          <input type="checkbox" id="linebreak-css" checked>
+          <label for="linebreak-css" title="word-break: keep-all; overflow-wrap: anywhere;">Apply line-break CSS</label>
+        </div>
+        <button type="button" id="copy-button">Copy with |</button>
       </div>
       <p id="output"></p>
     </main>
