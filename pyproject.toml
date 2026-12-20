@@ -59,6 +59,10 @@ dev = [
     "budoux[dev]",
 ]
 
+[[tool.uv.index]]
+url = "https://pypi.org/simple"
+default = true
+
 [tool.ruff]
 indent-width = 2
 exclude = ["*.md"]
