@@ -20,7 +20,7 @@ import tempfile
 import unittest
 
 from budoux import utils
-from budoux.evaluate_model import evaluate
+from budoux.evaluate_model import compare, evaluate
 
 
 class TestEvaluateModel(unittest.TestCase):
@@ -138,3 +138,34 @@ class TestEvaluateModel(unittest.TestCase):
     self.assertAlmostEqual(metrics['recall'], 2 / 3)
     self.assertAlmostEqual(metrics['fscore'], 0.8)
     self.assertEqual(len(metrics['errors']), 2)
+
+  def test_compare_models_fixed_regressed_and_deltas(self) -> None:
+    # Baseline breaks before 'A' (UW4:A = 1000).
+    # Candidate breaks before 'B' (UW4:B = 1000).
+    candidate_path = os.path.join(self.temp_dir.name, 'candidate.json')
+    candidate_model = {'UW4': {'B': 1000, 'C': 500}}
+    with open(candidate_path, 'w', encoding='utf-8') as f:
+      json.dump(candidate_model, f)
+
+    # Sentence 1: 'B▁A' -> baseline passes ('B▁A'), candidate fails ('BA') => regressed.
+    # Sentence 2: 'A▁B' -> baseline fails ('AB'), candidate passes ('A▁B') => fixed.
+    # Sentence 3: 'A▁B▁A' -> baseline ('AB▁A'), candidate ('A▁BA') => changed_errors.
+    test_content = f'B{utils.SEP}A\nA{utils.SEP}B\nA{utils.SEP}B{utils.SEP}A\n'
+    with open(self.test_data_path, 'w', encoding='utf-8') as f:
+      f.write(test_content)
+
+    result = compare(self.model_path, candidate_path, self.test_data_path)
+
+    self.assertEqual(result['baseline']['error_count'], 2)
+    self.assertEqual(result['candidate']['error_count'], 2)
+    self.assertEqual(result['delta']['error_count'], 0)
+    self.assertEqual(
+      result['delta']['model_size_bytes'],
+      os.path.getsize(candidate_path) - os.path.getsize(self.model_path),
+    )
+    self.assertEqual(result['fixed'], [(f'A{utils.SEP}B', 'AB')])
+    self.assertEqual(result['regressed'], [(f'B{utils.SEP}A', 'BA')])
+    self.assertEqual(
+      result['changed_errors'],
+      [(f'A{utils.SEP}B{utils.SEP}A', f'AB{utils.SEP}A', f'A{utils.SEP}BA')],
+    )

@@ -17,21 +17,18 @@ flowchart TB
         KNBC_PREP -->|"10% Test Split (--split-dir)"| KNBC_TEST["knbc_test.txt<br>(Generalization Benchmark)"]
     end
 
-    %% Phase 2: Agentic Synthetic Sample Generation
-    subgraph P2 ["2. Agentic Synthetic Sample Generation (synthesize_samples.py)"]
+    %% Phase 2: Candidate Sample Authoring & Base-Parser Overlay
+    subgraph P2 ["2. Candidate Sample Authoring & Base-Parser Overlay (overlay_samples.py)"]
         direction TB
-        CLI_IN["CLI Inputs: --issue=468<br>or --input='...'"] --> AGENT1["Agent 1: Intent Understanding"]
-        AGENT1 --> AGENT2["Agent 2: Example Generator"]
-        AGENT2 --> OVERLAY["Deterministic Alignment Utility"]
-        OVERLAY --> AGENT3["Agent 3: Linguistic Expert Polisher"]
-        AGENT3 --> OUTPUT_FLAGS["Output Persistence Flags<br>(--save-dataset / --append-quality)"]
+        PLAIN_IN["Plain Sentences<br>(Human or Any LLM)"] --> OVERLAY["Deterministic Base-Parser Overlay<br>(overlay_samples.py)"]
+        OVERLAY --> STAGING["Reviewed '▁'-Segmented Samples"]
     end
 
     %% Phase 3: Dataset & Test Suite Persistence
     subgraph P3 ["3. Dataset & Quality Suite Persistence"]
         direction TB
-        OUTPUT_FLAGS -->|"(--save-dataset)"| SYNTH_STORE["data/finetuning/ja/issue_*.txt<br>(Issue-specific Samples)"]
-        OUTPUT_FLAGS -->|"(--append-quality)"| REG_TSV["tests/quality/ja.tsv<br>(Canonical Test Suite)"]
+        STAGING -->|"Training variations"| SYNTH_STORE["data/finetuning/ja/issue_*.txt<br>(Issue-specific Samples)"]
+        STAGING -->|"Distinct holdout cases"| REG_TSV["tests/quality/ja.tsv<br>(Canonical Test Suite)"]
         SYNTH_STORE --> LINT_PY["Dataset Integrity Check<br>(lint_data.py)"]
     end
 
@@ -440,34 +437,35 @@ convention, where underscore (`_`) separates the BCP-47 language tag (which may
 contain hyphens, e.g., `zh-hans`) from the optional model flavor (e.g., `word`
 for raw word + standalone punctuation segmentation without `--line-break`).
 
-To synthesize bug-fix training samples from GitHub issue reports and persist
-them directly to fine-tuning datasets and quality benchmarks:
+To check whether the current model reproduces a reported segmentation defect
+and apply deterministic Base-Parser Overlay to plain candidate sentences (from
+a human author or any LLM):
 
 ```bash
-python scripts/synthesize_samples.py --issue=123 --save-dataset --append-quality
+python scripts/overlay_samples.py --lang=ja --target='いよいよ/はじまる' --check
+python scripts/overlay_samples.py --lang=ja --target='いよいよ/はじまる' plain_468.txt -o staging_468.txt
 ```
 
-### Typical Workflow: Synthesizing, Editing, and Retraining
+### Typical Workflow: Authoring, Overlaying, and Retraining
 
 To remediate a model defect reported in a GitHub issue (e.g., Issue #468):
 
-1. **Synthesize Candidate Sentences:**
-   Generate candidate training sentences into a staging file:
+1. **Author Plain Sentences and Apply Base-Parser Overlay:**
+   Draft natural plain sentences containing the target phrase (plus contrastive
+   sentences) and align all unrelated boundaries to the current production model
+   using `overlay_samples.py`:
 
    ```bash
-   python scripts/synthesize_samples.py --issue=468 --lang=ja --output=staging_468.txt
+   python scripts/overlay_samples.py --lang=ja --target='いよいよ/はじまる' plain_468.txt -o staging_468.txt
    ```
 
 2. **Review and Edit Candidates:**
    Open `staging_468.txt` in a text editor to:
    - Remove any unsatisfactory candidate lines.
-   - Adjust `▁` (U+2581) phrase boundary markers where needed.
-   - Add custom sentences if desired.
-   - **Follow the Base-Parser Overlay rule:** When authoring or editing
-     sentences (manually or with an LLM), parse each plain sentence with the
-     current production model first and only modify `▁` boundaries inside or
-     immediately adjacent to the target phrase. Do not freely re-segment
-     unrelated parts of the sentence.
+   - Verify `▁` (U+2581) phrase boundary markers around the target phrase.
+   - **Follow the Base-Parser Overlay rule:** Always run plain sentences through
+     `overlay_samples.py` first so unrelated parts of each sentence stay aligned
+     with the current production model.
    - **Ensure strict separation between training and test sets:** Do **not**
      include identical entries (or trivial punctuation-only duplicates) in both
      the training dataset (`data/finetuning/<lang>/*.txt`) and the test dataset
@@ -490,13 +488,17 @@ To remediate a model defect reported in a GitHub issue (e.g., Issue #468):
    python scripts/lint_data.py data/finetuning/ja tmp/splits/knbc_train.txt
    ```
 
-4. **Run Retraining Pipeline:**
-   Execute `run_training_pipeline.py`. It automatically encodes all datasets
-   under `data/finetuning/ja/*.txt` with corpus-ratio auto-balanced sample
-   weights, retrains the JAX LogitBoost model, and verifies quality benchmarks:
+4. **Run Retraining Pipeline and Compare Against Baseline:**
+   Save a copy of the current production model before retraining, execute
+   `run_training_pipeline.py`, and run `budoux.evaluate_model --baseline` to
+   inspect metric deltas, model size deltas, and sentence-level fixed/regressed
+   diffs:
 
    ```bash
+   cp budoux/models/ja.json tmp/baseline_ja.json
    python scripts/run_training_pipeline.py --lang=ja --iter=200000 --split-dir=tmp/splits
+   python -m budoux.evaluate_model -m budoux/models/ja.json --baseline tmp/baseline_ja.json -t tmp/splits/knbc_test.txt
+   python -m budoux.evaluate_model -m budoux/models/ja.json --baseline tmp/baseline_ja.json -t tests/quality/ja.tsv
    ```
 
 5. **Review Before Opening a PR:**
