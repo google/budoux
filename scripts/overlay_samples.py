@@ -25,6 +25,7 @@ import json
 import os
 import re
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 # Allow importing budoux from repository root when invoked directly from CLI.
@@ -35,6 +36,7 @@ import budoux
 from budoux import utils
 
 SEP = utils.SEP
+_SLASH_SEP_RE = re.compile(r"\s*/\s*")
 _MULTI_SEP_RE = re.compile(f"{re.escape(SEP)}+")
 
 
@@ -44,21 +46,51 @@ class OverlayRule:
 
   raw_phrase: str
   expected_split: str
+  leading_break: bool
+  trailing_break: bool
+  internal_breaks: tuple[bool, ...]
+
+  @property
+  def expected_inner(self) -> str:
+    """Returns `expected_split` without optional leading/trailing separators."""
+    return self.expected_split.strip(SEP)
 
 
 def parse_rule(rule_str: str) -> OverlayRule:
   """Parses a target rule string such as 'いよいよ/はじまる' or 'もはや'.
 
-  Both '/' (with optional surrounding spaces) and '▁' are accepted as boundary
-  markers. Leading or trailing boundary markers are preserved in
+  Both '/' (with optional surrounding whitespace) and '▁' are accepted as
+  boundary markers. Leading or trailing boundary markers are preserved in
   `expected_split` so callers can enforce outer boundaries when needed.
   """
-  normalized = rule_str.strip().replace(" / ", SEP).replace("/", SEP)
+  normalized = _SLASH_SEP_RE.sub(SEP, rule_str.strip())
   normalized = _MULTI_SEP_RE.sub(SEP, normalized)
-  raw = normalized.replace(SEP, "")
+  leading_break = normalized.startswith(SEP)
+  trailing_break = normalized.endswith(SEP)
+  inner = normalized.strip(SEP)
+
+  raw_chars: list[str] = []
+  internal_breaks: list[bool] = []
+  next_is_break = False
+  for ch in inner:
+    if ch == SEP:
+      next_is_break = True
+    else:
+      if raw_chars:
+        internal_breaks.append(next_is_break)
+      next_is_break = False
+      raw_chars.append(ch)
+
+  raw = "".join(raw_chars)
   if not raw:
     raise ValueError(f"Target rule must contain at least one character: {rule_str!r}")
-  return OverlayRule(raw_phrase=raw, expected_split=normalized)
+  return OverlayRule(
+    raw_phrase=raw,
+    expected_split=normalized,
+    leading_break=leading_break,
+    trailing_break=trailing_break,
+    internal_breaks=tuple(internal_breaks),
+  )
 
 
 def verify_bug_reproduction(
@@ -72,66 +104,106 @@ def verify_bug_reproduction(
 
   Returns:
     A tuple of `(is_reproduced, actual_output)` where `is_reproduced` is True
-    when the parser output differs from `rule.expected_split.strip(SEP)`.
+    when the parser output differs from `rule.expected_inner`.
   """
   actual_output = SEP.join(parser.parse(rule.raw_phrase))
-  expected_inner = rule.expected_split.strip(SEP)
-  return actual_output != expected_inner, actual_output
+  return actual_output != rule.expected_inner, actual_output
+
+
+def _overlay_with_ordered_rules(
+  sentence: str, ordered_rules: Sequence[OverlayRule], parser: budoux.Parser
+) -> tuple[str, bool]:
+  """Applies pre-sorted (longest-first) overlay rules to a single sentence."""
+  clean_sentence = sentence.strip().replace(SEP, "")
+  if not clean_sentence:
+    return "", False
+
+  n_chars = len(clean_sentence)
+  breaks = [False] * (n_chars - 1)
+  curr_idx = 0
+  for chunk in parser.parse(clean_sentence):
+    if curr_idx > 0 and curr_idx < n_chars:
+      breaks[curr_idx - 1] = True
+    curr_idx += len(chunk)
+
+  claimed_chars = [False] * n_chars
+  locked_boundaries = [False] * (n_chars - 1)
+  matched = False
+
+  for rule in ordered_rules:
+    phrase = rule.raw_phrase
+    phrase_len = len(phrase)
+    search_pos = 0
+    while True:
+      start = clean_sentence.find(phrase, search_pos)
+      if start == -1:
+        break
+      end = start + phrase_len
+      if any(claimed_chars[start:end]):
+        search_pos = start + 1
+        continue
+
+      for offset, is_break in enumerate(rule.internal_breaks):
+        boundary_idx = start + offset
+        breaks[boundary_idx] = is_break
+        locked_boundaries[boundary_idx] = True
+
+      if rule.leading_break and start > 0 and not locked_boundaries[start - 1]:
+        breaks[start - 1] = True
+        locked_boundaries[start - 1] = True
+
+      if rule.trailing_break and end < n_chars and not locked_boundaries[end - 1]:
+        breaks[end - 1] = True
+        locked_boundaries[end - 1] = True
+
+      for idx in range(start, end):
+        claimed_chars[idx] = True
+
+      matched = True
+      search_pos = end
+
+  parts = [clean_sentence[0]]
+  for i in range(1, n_chars):
+    if breaks[i - 1]:
+      parts.append(SEP)
+    parts.append(clean_sentence[i])
+  return "".join(parts), matched
 
 
 def overlay_sentence(
-  sentence: str, rules: list[OverlayRule], parser: budoux.Parser
+  sentence: str, rules: Sequence[OverlayRule], parser: budoux.Parser
 ) -> tuple[str, bool]:
   """Parses a sentence with the base model and overlays matching target rules.
 
   Args:
     sentence: Plain or '▁'-annotated sentence.
-    rules: Ordered list of OverlayRule objects to overlay. Rules are applied
-      longest `raw_phrase` first so longer expressions are not shadowed by
-      shorter substrings.
+    rules: Sequence of OverlayRule objects to overlay. Rules are applied
+      longest `raw_phrase` first so longer expressions are never overwritten by
+      shorter substring rules.
     parser: Loaded `budoux.Parser` instance.
 
   Returns:
     A tuple of `(aligned_sentence, matched)` where `matched` is True if at
     least one rule matched the sentence.
   """
-  clean_sentence = sentence.strip().replace(SEP, "")
-  if not clean_sentence:
-    return "", False
-
-  aligned = SEP.join(parser.parse(clean_sentence))
-  matched = False
-
-  # Apply longest phrases first so e.g. 'おはようございます' is matched before
-  # 'おはよう' when both rules are supplied.
   ordered_rules = sorted(rules, key=lambda r: len(r.raw_phrase), reverse=True)
-  for rule in ordered_rules:
-    if rule.raw_phrase not in clean_sentence:
-      continue
-    char_patterns = [re.escape(ch) for ch in rule.raw_phrase]
-    target_pattern = re.compile(f"[{re.escape(SEP)}]*".join(char_patterns))
-    aligned, count = target_pattern.subn(lambda _m, r=rule: r.expected_split, aligned)
-    if count > 0:
-      matched = True
-
-  aligned = _MULTI_SEP_RE.sub(SEP, aligned).strip(SEP)
-  return aligned, matched
+  return _overlay_with_ordered_rules(sentence, ordered_rules, parser)
 
 
 def overlay_sentences(
-  sentences: list[str],
-  rules: list[OverlayRule],
+  sentences: Sequence[str],
+  rules: Sequence[OverlayRule],
   parser: budoux.Parser,
   *,
   require_match: bool = False,
 ) -> list[str]:
-  """Applies Base-Parser Overlay across a list of sentences.
+  """Applies Base-Parser Overlay across a sequence of sentences.
 
   Blank lines and lines starting with '#' are skipped.
 
   Args:
     sentences: Input sentence strings.
-    rules: OverlayRule list to apply.
+    rules: OverlayRule sequence to apply.
     parser: Loaded `budoux.Parser` instance.
     require_match: If True and `rules` is non-empty, discard sentences that do
       not match any target rule.
@@ -139,15 +211,16 @@ def overlay_sentences(
   Returns:
     List of '▁'-segmented sentences aligned to the base parser.
   """
+  ordered_rules = sorted(rules, key=lambda r: len(r.raw_phrase), reverse=True)
   results: list[str] = []
   for raw_line in sentences:
     line = raw_line.strip()
     if not line or line.startswith("#"):
       continue
-    aligned, matched = overlay_sentence(line, rules, parser)
+    aligned, matched = _overlay_with_ordered_rules(line, ordered_rules, parser)
     if not aligned:
       continue
-    if require_match and rules and not matched:
+    if require_match and ordered_rules and not matched:
       continue
     results.append(aligned)
   return results
@@ -216,21 +289,25 @@ def build_parser() -> argparse.ArgumentParser:
   return p
 
 
-def main() -> None:
-  args = build_parser().parse_args()
+def main(argv: Sequence[str] | None = None) -> None:
+  args = build_parser().parse_args(argv)
   rules = [parse_rule(t) for t in args.target]
+
+  if args.check and not rules:
+    raise SystemExit("--check requires at least one --target rule.")
+  if args.require_match and not rules:
+    raise SystemExit("--require-match requires at least one --target rule.")
+
   parser = load_parser(lang=args.lang, model_path=args.model)
 
   if args.check:
-    if not rules:
-      raise SystemExit("--check requires at least one --target rule.")
     for rule in rules:
       reproduced, actual = verify_bug_reproduction(rule, parser)
       status = "REPRODUCED" if reproduced else "OK"
       op = "!=" if reproduced else "=="
       print(
         f"[{status}] {rule.raw_phrase!r}: "
-        f"actual={actual!r} {op} expected={rule.expected_split.strip(SEP)!r}"
+        f"actual={actual!r} {op} expected={rule.expected_inner!r}"
       )
     return
 

@@ -29,42 +29,40 @@ flowchart TB
         direction TB
         STAGING -->|"Training variations"| SYNTH_STORE["data/finetuning/ja/issue_*.txt<br>(Issue-specific Samples)"]
         STAGING -->|"Distinct holdout cases"| REG_TSV["tests/quality/ja.tsv<br>(Canonical Test Suite)"]
-        SYNTH_STORE --> LINT_PY["Dataset Integrity Check<br>(lint_data.py)"]
+        SYNTH_STORE -.->|"Manual integrity check"| LINT_PY["lint_data.py"]
     end
 
     %% Phase 4: Data Merging & Training Loop
     subgraph P4 ["4. Data Encoding & JAX Training Loop (run_training_pipeline.py)"]
         direction TB
-        KNBC_TRAIN -->|"encode_data.py --scale 1"| BASE_ENC["tmp/base_encoded.txt"]
-        LINT_PY -->|"encode_data.py --scale <scale>"| FT_ENC["tmp/ft_encoded.txt"]
-        
-        BASE_ENC --> ENCODED_TXT["tmp/encoded.txt"]
+        KNBC_TRAIN -->|"encode_data.py --scale 1"| BASE_ENC["base_encoded.txt<br>(temp dir)"]
+        SYNTH_STORE -->|"encode_data.py --scale <scale>"| FT_ENC["ft_encoded.txt<br>(temp dir)"]
+
+        BASE_ENC --> ENCODED_TXT["encoded.txt<br>(temp dir)"]
         FT_ENC --> ENCODED_TXT
         ENCODED_TXT --> CONFLICT_PY["Conflict Resolution<br>(find_conflicts.py -t 0.8)"]
         CONFLICT_PY --> TRAIN_PY["JAX Boosting Training<br>(train.py --algorithm=logitboost --iter=200000)"]
-        
+
         TRAIN_PY --> BUILD_PY["Model Compilation<br>(build_model.py)"]
     end
 
     %% Phase 5: Unified QA & Output Artifacts
-    subgraph P5 ["5. Unified QA Benchmark & Output Model"]
+    subgraph P5 ["5. Unified QA Benchmark & Baseline Comparison"]
         direction TB
-        BUILD_PY --> TEMP_MODEL["budoux/models/ja.json"]
-        TEMP_MODEL --> EVAL_PY["Model Benchmark Evaluation<br>(python -m budoux.evaluate_model)"]
-        
+        BUILD_PY --> OUTPUT_MODEL["budoux/models/ja.json<br>(Candidate Model)"]
+        OUTPUT_MODEL --> EVAL_PY["Model Evaluation & Comparison<br>(python -m budoux.evaluate_model --baseline)"]
+
         REG_TSV -->|"1. Quality Suite Regression Check"| EVAL_PY
-        KNBC_TEST -->|"2. Generalization F-score Measurement"| EVAL_PY
-        
-        EVAL_PY --> FINAL_JSON["budoux/models/ja.json<br>(Verified Production Model)"]
+        KNBC_TEST -->|"2. Generalization F-score & Diff"| EVAL_PY
     end
 
     %% Direct Connections (Validation Feature Encoding)
-    KNBC_VAL -->|"encode_data.py"| VAL_ENCODED["tmp/val_encoded.txt"]
+    KNBC_VAL -->|"encode_data.py"| VAL_ENCODED["val_encoded.txt<br>(temp dir)"]
     VAL_ENCODED -->|"Validation Loss Monitoring"| TRAIN_PY
 
     %% Border Styles
     style REG_TSV stroke-width:2px
-    style FINAL_JSON stroke-width:2px
+    style OUTPUT_MODEL stroke-width:2px
 ```
 
 ## Preparing a source text
@@ -417,7 +415,7 @@ dataset linting (`lint_data.py`), statistical conflict resolution
 (`find_conflicts.py -t 0.8`), and model building (`build_model.py`) is the sole
 canonical methodology for updating and tuning BudouX segmentation models.
 
-### End-to-End Retraining & Data Synthesis
+### End-to-End Retraining & Base-Parser Overlay
 
 To automate dataset partitioning (80:10:10 train/val/test splits from KNBC for
 `ja`, Wisesight for `th`, or the Unicode Test Corpora for `zh-hans`, `zh-hant`,
@@ -450,12 +448,14 @@ python scripts/overlay_samples.py --lang=ja --target='いよいよ/はじまる'
 
 To remediate a model defect reported in a GitHub issue (e.g., Issue #468):
 
-1. **Author Plain Sentences and Apply Base-Parser Overlay:**
-   Draft natural plain sentences containing the target phrase (plus contrastive
-   sentences) and align all unrelated boundaries to the current production model
-   using `overlay_samples.py`:
+1. **Verify Reproduction and Apply Base-Parser Overlay:**
+   Confirm the current model reproduces the reported defect, then draft natural
+   plain sentences containing the target phrase (plus contrastive sentences) and
+   align all unrelated boundaries to the current production model using
+   `overlay_samples.py`:
 
    ```bash
+   python scripts/overlay_samples.py --lang=ja --target='いよいよ/はじまる' --check
    python scripts/overlay_samples.py --lang=ja --target='いよいよ/はじまる' plain_468.txt -o staging_468.txt
    ```
 

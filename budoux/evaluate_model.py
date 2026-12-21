@@ -17,62 +17,61 @@ import argparse
 import json
 import os
 import typing
+from collections.abc import Sequence
 
 from . import parser as parser_module
 from . import utils
 
 
-class EvaluationMetrics(typing.TypedDict):
+class _ScoreMetrics(typing.TypedDict):
   accuracy: float
   precision: float
   recall: float
   fscore: float
+
+
+class EvaluationMetrics(_ScoreMetrics):
   errors: list[tuple[str, str]]
 
 
-class ModelSummary(typing.TypedDict):
-  accuracy: float
-  precision: float
-  recall: float
-  fscore: float
-  error_count: int
-  model_size_bytes: int
-
-
-class MetricDelta(typing.TypedDict):
-  accuracy: float
-  precision: float
-  recall: float
-  fscore: float
+class MetricSummary(_ScoreMetrics):
   error_count: int
   model_size_bytes: int
 
 
 class ComparisonMetrics(typing.TypedDict):
-  baseline: ModelSummary
-  candidate: ModelSummary
-  delta: MetricDelta
+  baseline: MetricSummary
+  candidate: MetricSummary
+  delta: MetricSummary
   fixed: list[tuple[str, str]]
   regressed: list[tuple[str, str]]
   changed_errors: list[tuple[str, str, str]]
 
 
 def _load_test_sentences(test_data_path: str | os.PathLike) -> list[str]:
-  """Reads ground-truth '▁'-separated sentences from a text or TSV file."""
+  """Reads ground-truth '▁'-separated sentences from a text or TSV file.
+
+  Blank lines and comment lines starting with '#' are skipped. For '.tsv' files,
+  lines are split on tabs and only rows with at least 2 columns and a non-empty
+  last column are evaluated.
+  """
   test_data_path_str = str(test_data_path)
   is_tsv = test_data_path_str.endswith('.tsv')
   sentences: list[str] = []
   with open(test_data_path_str, encoding='utf-8') as f:
-    for line in f:
-      line = line.strip()
-      if not line or line.startswith('#'):
+    for raw_line in f:
+      line = raw_line.rstrip('\r\n')
+      if not line.strip() or line.lstrip().startswith('#'):
         continue
-      if is_tsv or '\t' in line:
+      if is_tsv:
         parts = line.split('\t')
-        if len(parts) >= 2:
-          line = parts[-1].strip()
+        if len(parts) < 2:
+          continue
+        line = parts[-1].strip()
         if not line:
           continue
+      else:
+        line = line.strip()
       sentences.append(line)
   return sentences
 
@@ -109,12 +108,13 @@ def _evaluate_sentences(
     if not raw_chars:
       continue
 
+    expected_sentence = utils.SEP.join(c for c in line.split(utils.SEP) if c)
     raw_sentence = ''.join(raw_chars)
     predicted_chunks = parser.parse(raw_sentence)
     predicted_sentence = utils.SEP.join(predicted_chunks)
-    sentence_results.append((line, predicted_sentence))
-    if predicted_sentence != line:
-      errors.append((line, predicted_sentence))
+    sentence_results.append((expected_sentence, predicted_sentence))
+    if predicted_sentence != expected_sentence:
+      errors.append((expected_sentence, predicted_sentence))
 
     chunk_start_indices = set()
     curr_idx = 0
@@ -124,7 +124,7 @@ def _evaluate_sentences(
 
     predicted_breaks = [i in chunk_start_indices for i in range(1, len(raw_chars))]
 
-    for p, g in zip(predicted_breaks, ground_truth_breaks):
+    for p, g in zip(predicted_breaks, ground_truth_breaks, strict=True):
       if p and g:
         tp += 1
       elif not p and not g:
@@ -152,6 +152,18 @@ def _evaluate_sentences(
   return metrics, sentence_results
 
 
+def _summarize_model(metrics: EvaluationMetrics, model_path: str) -> MetricSummary:
+  """Builds a compact MetricSummary from EvaluationMetrics and model file size."""
+  return {
+    'accuracy': metrics['accuracy'],
+    'precision': metrics['precision'],
+    'recall': metrics['recall'],
+    'fscore': metrics['fscore'],
+    'error_count': len(metrics['errors']),
+    'model_size_bytes': os.path.getsize(model_path),
+  }
+
+
 def evaluate(
   model_path: str | os.PathLike, test_data_path: str | os.PathLike
 ) -> EvaluationMetrics:
@@ -160,9 +172,9 @@ def evaluate(
   Args:
     model_path (str | os.PathLike): Path to the compiled model JSON file.
     test_data_path (str | os.PathLike): Path to the test dataset file. Each
-      line must contain one sentence split by '▁' (U+2581). For '.tsv' files,
-      comment lines starting with '#' are ignored, and only the last column
-      after tab splitting is evaluated.
+      line must contain one sentence split by '▁' (U+2581). Blank lines and
+      lines starting with '#' are ignored; for '.tsv' files, only the last
+      column after tab splitting is evaluated.
 
   Returns:
     EvaluationMetrics: A dictionary containing precision, recall, accuracy,
@@ -190,7 +202,11 @@ def compare(
 
   Returns:
     ComparisonMetrics containing per-model summaries, metric and byte-size
-    deltas, and sentence-level fixed, regressed, and changed-error diffs.
+    deltas (`candidate - baseline`), and sentence-level diffs:
+      - `fixed`: `(expected, baseline_predicted)` pairs newly passing.
+      - `regressed`: `(expected, candidate_predicted)` pairs newly failing.
+      - `changed_errors`: `(expected, baseline_predicted, candidate_predicted)`
+        tuples where both models failed with different outputs.
   """
   baseline_path_str = str(baseline_model_path)
   candidate_path_str = str(candidate_model_path)
@@ -208,7 +224,9 @@ def compare(
   regressed: list[tuple[str, str]] = []
   changed_errors: list[tuple[str, str, str]] = []
 
-  for (expected, base_pred), (_, cand_pred) in zip(base_results, cand_results):
+  for (expected, base_pred), (_, cand_pred) in zip(
+    base_results, cand_results, strict=True
+  ):
     base_ok = base_pred == expected
     cand_ok = cand_pred == expected
     if not base_ok and cand_ok:
@@ -218,32 +236,17 @@ def compare(
     elif not base_ok and not cand_ok and base_pred != cand_pred:
       changed_errors.append((expected, base_pred, cand_pred))
 
-  base_size = os.path.getsize(baseline_path_str)
-  cand_size = os.path.getsize(candidate_path_str)
-
-  baseline_summary: ModelSummary = {
-    'accuracy': base_metrics['accuracy'],
-    'precision': base_metrics['precision'],
-    'recall': base_metrics['recall'],
-    'fscore': base_metrics['fscore'],
-    'error_count': len(base_metrics['errors']),
-    'model_size_bytes': base_size,
-  }
-  candidate_summary: ModelSummary = {
-    'accuracy': cand_metrics['accuracy'],
-    'precision': cand_metrics['precision'],
-    'recall': cand_metrics['recall'],
-    'fscore': cand_metrics['fscore'],
-    'error_count': len(cand_metrics['errors']),
-    'model_size_bytes': cand_size,
-  }
-  delta: MetricDelta = {
+  baseline_summary = _summarize_model(base_metrics, baseline_path_str)
+  candidate_summary = _summarize_model(cand_metrics, candidate_path_str)
+  delta: MetricSummary = {
     'accuracy': candidate_summary['accuracy'] - baseline_summary['accuracy'],
     'precision': candidate_summary['precision'] - baseline_summary['precision'],
     'recall': candidate_summary['recall'] - baseline_summary['recall'],
     'fscore': candidate_summary['fscore'] - baseline_summary['fscore'],
     'error_count': candidate_summary['error_count'] - baseline_summary['error_count'],
-    'model_size_bytes': cand_size - base_size,
+    'model_size_bytes': (
+      candidate_summary['model_size_bytes'] - baseline_summary['model_size_bytes']
+    ),
   }
 
   return {
@@ -256,7 +259,7 @@ def compare(
   }
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument(
     '-m', '--model', required=True, help='Path to the compiled model JSON file.'
@@ -267,9 +270,9 @@ def main() -> None:
     required=True,
     help=(
       'Path to the test dataset file. Each line must contain one '
-      'sentence split by "▁". For .tsv files, lines starting with "#" '
-      'are ignored and only the last column after tab splitting is '
-      'evaluated.'
+      'sentence split by "▁". Blank lines and lines starting with "#" '
+      'are ignored; for .tsv files, only the last column after tab '
+      'splitting is evaluated.'
     ),
   )
   parser.add_argument(
@@ -282,7 +285,7 @@ def main() -> None:
       'sentence-level fixed/regressed diffs.'
     ),
   )
-  args = parser.parse_args()
+  args = parser.parse_args(argv)
 
   if args.baseline:
     comparison = compare(args.baseline, args.model, args.test_data)
