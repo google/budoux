@@ -650,6 +650,7 @@ def fit(
       if output_progress(t_done):
         break
   else:
+    # TODO: Remove AdaBoost support and standardize on LogitBoost in a follow-up PR.
     for t in range(iters):
       w, scores, best_feature_index, score = update(
         w, scores, dataset_train.X_rows, dataset_train.X_cols, Y_train
