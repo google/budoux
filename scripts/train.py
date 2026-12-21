@@ -263,12 +263,6 @@ def _apply_score_sum_floor(
   upper_floor = min_sum + band
   cur_sum = jnp.sum(scores)
 
-  h_sparse = jax.ops.segment_sum(h.take(rows), cols, M)
-  reg = 2.0 * (jnp.mean(sample_weights) + EPS)
-  gain = jnp.square(g_sparse) / (h_sparse + reg)
-  j_pos = jnp.argmax(jnp.where(g_sparse > 0.0, gain, -1.0))
-  j_neg = jnp.argmax(jnp.where(g_sparse < 0.0, gain, -1.0))
-
   # Once cur_sum >= min_sum, unconditionally block any drop below min_sum even
   # if all g_sparse <= 0; before reaching min_sum (e.g. t=0), require at least
   # one positive-gradient feature so purely negative toy datasets do not
@@ -279,26 +273,155 @@ def _apply_score_sum_floor(
     & (unconstrained_score < 0.0)
     & (cur_sum + unconstrained_score < upper_floor - 1e-6)
   )
-  need_pos = cur_sum < mid_floor
-  pos_step = jnp.minimum(
-    upper_floor - cur_sum,
-    learning_rate
-    * 0.25
-    * jnp.clip(g_sparse.at[j_pos].get() / (h_sparse.at[j_pos].get() + reg), 0.0, 2.0),
-  )
-  neg_step = jnp.maximum(
-    min_sum - cur_sum,
-    learning_rate
-    * 0.25
-    * jnp.clip(g_sparse.at[j_neg].get() / (h_sparse.at[j_neg].get() + reg), -2.0, 0.0),
-  )
 
-  floor_idx = jnp.where(need_pos, j_pos, j_neg)
-  floor_score = jnp.where(need_pos, pos_step, neg_step)
-  return (
-    jnp.where(violates_floor, floor_idx, unconstrained_idx),
-    jnp.where(violates_floor, floor_score, unconstrained_score),
+  def _compute_floor_step(_: None) -> tuple[jax.Array, jax.Array]:
+    h_sparse = jax.ops.segment_sum(h.take(rows), cols, M)
+    reg = 2.0 * (jnp.mean(sample_weights) + EPS)
+    gain = jnp.square(g_sparse) / (h_sparse + reg)
+    j_pos = jnp.argmax(jnp.where(g_sparse > 0.0, gain, -1.0))
+    j_neg = jnp.argmax(jnp.where(g_sparse < 0.0, gain, -1.0))
+
+    need_pos = cur_sum < mid_floor
+    pos_step = jnp.minimum(
+      upper_floor - cur_sum,
+      learning_rate
+      * 0.25
+      * jnp.clip(g_sparse.at[j_pos].get() / (h_sparse.at[j_pos].get() + reg), 0.0, 2.0),
+    ).astype(unconstrained_score.dtype)
+    neg_step = jnp.maximum(
+      min_sum - cur_sum,
+      learning_rate
+      * 0.25
+      * jnp.clip(
+        g_sparse.at[j_neg].get() / (h_sparse.at[j_neg].get() + reg), -2.0, 0.0
+      ),
+    ).astype(unconstrained_score.dtype)
+    return (jnp.where(need_pos, j_pos, j_neg), jnp.where(need_pos, pos_step, neg_step))
+
+  result: tuple[jax.Array, jax.Array] = jax.lax.cond(
+    violates_floor,
+    _compute_floor_step,
+    lambda _: (unconstrained_idx, unconstrained_score),
+    operand=None,
   )
+  return result
+
+
+def _select_logitboost_step(
+  F: jax.Array,
+  scores: jax.Array,
+  rows: jax.Array,
+  cols: jax.Array,
+  M: int,
+  Y: jax.Array,
+  sample_weights: jax.Array,
+  learning_rate: float,
+  min_sum: float | None,
+) -> tuple[jax.Array, jax.Array]:
+  """Selects the next `(best_idx, best_score)` coordinate Newton step."""
+  p = jnp.clip(jax.nn.sigmoid(2.0 * F), 1e-6, 1.0 - 1e-6)
+  g = sample_weights * (Y - p)
+  h = sample_weights * jnp.clip(p * (1.0 - p), 1e-4, 0.25)
+  denom = jnp.sum(h) + EPS
+
+  # Exact 1D coordinate Newton step on F_i = sum_j s_j (2 X_{i,j} - 1).
+  # Sparse-break corpora (such as phrase models like `ja` and `th`) naturally
+  # maintain sum(scores) >> min_sum and use this unconstrained step directly.
+  g_sparse = jax.ops.segment_sum(g.take(rows), cols, M)
+  G = 2.0 * g_sparse - jnp.sum(g)
+  best_idx = jnp.argmax(jnp.abs(G))
+  best_score = learning_rate * 0.5 * (G.at[best_idx].get() / denom)
+
+  if min_sum is not None:
+    best_idx, best_score = _apply_score_sum_floor(
+      best_idx,
+      best_score,
+      scores,
+      g_sparse,
+      h,
+      rows,
+      cols,
+      M,
+      sample_weights,
+      learning_rate,
+      min_sum,
+    )
+  return best_idx, best_score
+
+
+def _build_csc_index(
+  rows: jax.Array, cols: jax.Array, M: int
+) -> tuple[jax.Array, jax.Array]:
+  """Builds a Compressed Sparse Column (CSC) index for fast per-feature updates.
+
+  Returns `(rows_csc, indptr)` where the active row indices for feature `j` are
+  `rows_csc[indptr[j] : indptr[j + 1]]`.
+  """
+  rows_i32 = rows.astype(jnp.int32)
+  cols_i32 = cols.astype(jnp.int32)
+  valid = (cols_i32 >= 0) & (cols_i32 < M)
+  rows_valid = rows_i32[valid]
+  cols_valid = cols_i32[valid]
+  if cols_valid.size > jnp.iinfo(jnp.int32).max:
+    raise ValueError(
+      f'Number of non-zero entries ({cols_valid.size}) exceeds int32 capacity.'
+    )
+  if cols_valid.size == 0:
+    return jnp.zeros(0, dtype=jnp.int32), jnp.zeros(M + 1, dtype=jnp.int32)
+  order = jnp.argsort(cols_valid, stable=True)
+  rows_csc = rows_valid[order]
+  counts = jnp.bincount(cols_valid, length=M)
+  indptr = jnp.concatenate(
+    [jnp.zeros(1, dtype=jnp.int32), jnp.cumsum(counts, dtype=jnp.int32)]
+  )
+  return rows_csc, indptr
+
+
+@partial(jax.jit, static_argnums=[6, 11])
+def _scan_logitboost_steps(
+  F: jax.Array,
+  scores: jax.Array,
+  rows: jax.Array,
+  cols: jax.Array,
+  rows_csc: jax.Array,
+  indptr: jax.Array,
+  M: int,
+  Y: jax.Array,
+  sample_weights: jax.Array,
+  learning_rate: float,
+  min_sum: float | None,
+  n_steps: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+  """Runs `n_steps` LogitBoost updates inside a single XLA-compiled scan loop."""
+
+  def _step(
+    carry: tuple[jax.Array, jax.Array], _: None
+  ) -> tuple[tuple[jax.Array, jax.Array], tuple[jax.Array, jax.Array]]:
+    F_cur, scores_cur = carry
+    best_idx, best_score = _select_logitboost_step(
+      F_cur, scores_cur, rows, cols, M, Y, sample_weights, learning_rate, min_sum
+    )
+
+    # Update F only on the active rows of `best_idx` via CSC indptr instead of
+    # scanning all non-zero entries of `cols`. Using `.set(F_cur[r] + best_score)`
+    # is idempotent on duplicate `(row, col)` pairs and avoids subtract-then-add
+    # rounding drift relative to `update_logitboost`.
+    start = indptr.at[best_idx].get()
+    end = indptr.at[best_idx + 1].get()
+    F_base = F_cur - best_score
+
+    def _update_active_row(k: jax.Array, acc: jax.Array) -> jax.Array:
+      r = rows_csc.at[k].get()
+      return acc.at[r].set(F_cur.at[r].get() + best_score, mode='drop')
+
+    F_next = jax.lax.fori_loop(start, end, _update_active_row, F_base)
+    scores_next = scores_cur.at[best_idx].add(best_score)
+    return (F_next, scores_next), (best_idx, best_score)
+
+  (F_out, scores_out), (idxs, vals) = jax.lax.scan(
+    _step, (F, scores), None, length=n_steps
+  )
+  return F_out, scores_out, idxs, vals
 
 
 @partial(jax.jit, static_argnums=[4, 5])
@@ -340,33 +463,9 @@ def update_logitboost(
   """
   if sample_weights is None:
     sample_weights = jnp.ones(N, dtype=jnp.float32)
-  p = jnp.clip(jax.nn.sigmoid(2.0 * F), 1e-6, 1.0 - 1e-6)
-  g = sample_weights * (Y - p)
-  h = sample_weights * jnp.clip(p * (1.0 - p), 1e-4, 0.25)
-  denom = jnp.sum(h) + EPS
-
-  # Exact 1D coordinate Newton step on F_i = sum_j s_j (2 X_{i,j} - 1).
-  # Sparse-break corpora (such as phrase models like `ja` and `th`) naturally
-  # maintain sum(scores) >> min_sum and use this unconstrained step directly.
-  g_sparse = jax.ops.segment_sum(g.take(rows), cols, M)
-  G = 2.0 * g_sparse - jnp.sum(g)
-  best_idx = jnp.argmax(jnp.abs(G))
-  best_score = learning_rate * 0.5 * (G.at[best_idx].get() / denom)
-
-  if min_sum is not None:
-    best_idx, best_score = _apply_score_sum_floor(
-      best_idx,
-      best_score,
-      scores,
-      g_sparse,
-      h,
-      rows,
-      cols,
-      M,
-      sample_weights,
-      learning_rate,
-      min_sum,
-    )
+  best_idx, best_score = _select_logitboost_step(
+    F, scores, rows, cols, M, Y, sample_weights, learning_rate, min_sum
+  )
 
   best_feature_index: int = best_idx  # type: ignore
   score: float = best_score  # type: ignore
@@ -438,7 +537,7 @@ def fit(
   print(f'Outputting learned weights to {weights_filename} ...')
 
   M = len(features)
-  scores = jnp.zeros(M)
+  scores = jnp.zeros(M, dtype=jnp.float32)
   feature_score_buffer: list[tuple[str, float]] = []
   N_train = dataset_train.Y.shape[0]
   N_val = dataset_val.Y.shape[0] if dataset_val else 0
@@ -509,34 +608,49 @@ def fit(
       sys.stdout.flush()
     return False
 
-  for t in range(iters):
-    if algorithm == 'logitboost':
-      F, scores, best_feature_index, score = update_logitboost(
+  if algorithm == 'logitboost':
+    rows_train = dataset_train.X_rows.astype(jnp.int32)
+    cols_train = dataset_train.X_cols.astype(jnp.int32)
+    rows_csc, indptr = _build_csc_index(rows_train, cols_train, M)
+    t_done = 0
+    while t_done < iters:
+      chunk_size = min(out_span, iters - t_done)
+      F, scores, chunk_idxs, chunk_vals = _scan_logitboost_steps(
         F,
         scores,
-        dataset_train.X_rows,
-        dataset_train.X_cols,
+        rows_train,
+        cols_train,
+        rows_csc,
+        indptr,
         M,
-        N_train,
         Y_train_float,
         sample_weights,
         learning_rate,
+        DEFAULT_MIN_SCORE_SUM,
+        chunk_size,
       )
-      F.block_until_ready()
-    else:
+      feature_score_buffer.extend(
+        (features[idx], val)
+        for idx, val in zip(chunk_idxs.tolist(), chunk_vals.tolist(), strict=True)
+      )
+      t_done += chunk_size
+      if output_progress(t_done):
+        break
+  else:
+    for t in range(iters):
       w, scores, best_feature_index, score = update(
         w, scores, dataset_train.X_rows, dataset_train.X_cols, Y_train
       )
       w.block_until_ready()
-    feature = features[best_feature_index]
-    feature_score_buffer.append((feature, score))
-    if (t + 1) % out_span == 0:
-      stopped = output_progress(t + 1)
-      if stopped:
-        break
-  else:
-    if len(feature_score_buffer) > 0:
-      output_progress(t + 1)
+      feature = features[best_feature_index]
+      feature_score_buffer.append((feature, score))
+      if (t + 1) % out_span == 0:
+        stopped = output_progress(t + 1)
+        if stopped:
+          break
+    else:
+      if len(feature_score_buffer) > 0:
+        output_progress(t + 1)
 
   if patience is not None and os.path.exists(best_weights_path):
     shutil.move(best_weights_path, weights_filename)
