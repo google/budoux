@@ -349,14 +349,23 @@ def _select_logitboost_step(
   return best_idx, best_score
 
 
-def _build_csc_index(
-  rows: jax.Array, cols: jax.Array, M: int
-) -> tuple[jax.Array, jax.Array]:
-  """Builds a Compressed Sparse Column (CSC) index for fast per-feature updates.
+class _IndexedDataset(NamedTuple):
+  """Dual sparse views of training features for fast LogitBoost scanning.
 
-  Returns `(rows_csc, indptr)` where the active row indices for feature `j` are
-  `rows_csc[indptr[j] : indptr[j + 1]]`.
+  - `rows`, `cols`: row-ordered (CSR) int32 arrays for sequential `g.take(rows)`
+    reads in `segment_sum`.
+  - `rows_csc`, `indptr`: column-ordered (CSC) int32 arrays for updating `F`
+    only on active rows of `best_idx`.
   """
+
+  rows: jax.Array
+  cols: jax.Array
+  rows_csc: jax.Array
+  indptr: jax.Array
+
+
+def _build_indexed_dataset(rows: jax.Array, cols: jax.Array, M: int) -> _IndexedDataset:
+  """Builds row-ordered and CSC-indexed int32 views for LogitBoost scanning."""
   rows_i32 = rows.astype(jnp.int32)
   cols_i32 = cols.astype(jnp.int32)
   valid = (cols_i32 >= 0) & (cols_i32 < M)
@@ -367,25 +376,26 @@ def _build_csc_index(
       f'Number of non-zero entries ({cols_valid.size}) exceeds int32 capacity.'
     )
   if cols_valid.size == 0:
-    return jnp.zeros(0, dtype=jnp.int32), jnp.zeros(M + 1, dtype=jnp.int32)
+    return _IndexedDataset(
+      rows=rows_i32,
+      cols=cols_i32,
+      rows_csc=jnp.zeros(0, dtype=jnp.int32),
+      indptr=jnp.zeros(M + 1, dtype=jnp.int32),
+    )
   order = jnp.argsort(cols_valid, stable=True)
   rows_csc = rows_valid[order]
   counts = jnp.bincount(cols_valid, length=M)
   indptr = jnp.concatenate(
     [jnp.zeros(1, dtype=jnp.int32), jnp.cumsum(counts, dtype=jnp.int32)]
   )
-  return rows_csc, indptr
+  return _IndexedDataset(rows=rows_i32, cols=cols_i32, rows_csc=rows_csc, indptr=indptr)
 
 
-@partial(jax.jit, static_argnums=[6, 11])
+@partial(jax.jit, static_argnums=[7])
 def _scan_logitboost_steps(
   F: jax.Array,
   scores: jax.Array,
-  rows: jax.Array,
-  cols: jax.Array,
-  rows_csc: jax.Array,
-  indptr: jax.Array,
-  M: int,
+  indexed: _IndexedDataset,
   Y: jax.Array,
   sample_weights: jax.Array,
   learning_rate: float,
@@ -393,25 +403,34 @@ def _scan_logitboost_steps(
   n_steps: int,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
   """Runs `n_steps` LogitBoost updates inside a single XLA-compiled scan loop."""
+  M = scores.shape[0]
 
   def _step(
     carry: tuple[jax.Array, jax.Array], _: None
   ) -> tuple[tuple[jax.Array, jax.Array], tuple[jax.Array, jax.Array]]:
     F_cur, scores_cur = carry
     best_idx, best_score = _select_logitboost_step(
-      F_cur, scores_cur, rows, cols, M, Y, sample_weights, learning_rate, min_sum
+      F_cur,
+      scores_cur,
+      indexed.rows,
+      indexed.cols,
+      M,
+      Y,
+      sample_weights,
+      learning_rate,
+      min_sum,
     )
 
     # Update F only on the active rows of `best_idx` via CSC indptr instead of
     # scanning all non-zero entries of `cols`. Using `.set(F_cur[r] + best_score)`
     # is idempotent on duplicate `(row, col)` pairs and avoids subtract-then-add
     # rounding drift relative to `update_logitboost`.
-    start = indptr.at[best_idx].get()
-    end = indptr.at[best_idx + 1].get()
+    start = indexed.indptr.at[best_idx].get()
+    end = indexed.indptr.at[best_idx + 1].get()
     F_base = F_cur - best_score
 
     def _update_active_row(k: jax.Array, acc: jax.Array) -> jax.Array:
-      r = rows_csc.at[k].get()
+      r = indexed.rows_csc.at[k].get()
       return acc.at[r].set(F_cur.at[r].get() + best_score, mode='drop')
 
     F_next = jax.lax.fori_loop(start, end, _update_active_row, F_base)
@@ -609,20 +628,14 @@ def fit(
     return False
 
   if algorithm == 'logitboost':
-    rows_train = dataset_train.X_rows.astype(jnp.int32)
-    cols_train = dataset_train.X_cols.astype(jnp.int32)
-    rows_csc, indptr = _build_csc_index(rows_train, cols_train, M)
+    indexed = _build_indexed_dataset(dataset_train.X_rows, dataset_train.X_cols, M)
     t_done = 0
     while t_done < iters:
       chunk_size = min(out_span, iters - t_done)
       F, scores, chunk_idxs, chunk_vals = _scan_logitboost_steps(
         F,
         scores,
-        rows_train,
-        cols_train,
-        rows_csc,
-        indptr,
-        M,
+        indexed,
         Y_train_float,
         sample_weights,
         learning_rate,

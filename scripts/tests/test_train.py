@@ -605,7 +605,7 @@ class TestFit(unittest.TestCase):
     cols = jnp.array([0, 0, 99, 1, 2, 0, 1], dtype=jnp.int32)
     Y_raw = jnp.array([1, 1, 1, 1, -1])
     M, N = 3, 5
-    rows_csc, indptr = train._build_csc_index(rows, cols, M)
+    indexed = train._build_indexed_dataset(rows, cols, M)
     Y_float = (Y_raw > 0).astype(jnp.float32)
     sw = jnp.abs(Y_raw).astype(jnp.float32)
 
@@ -623,11 +623,7 @@ class TestFit(unittest.TestCase):
       F_scan, s_scan, scan_idxs, scan_vals = train._scan_logitboost_steps(
         jnp.zeros(N, dtype=jnp.float32),
         jnp.zeros(M, dtype=jnp.float32),
-        rows,
-        cols,
-        rows_csc,
-        indptr,
-        M,
+        indexed,
         Y_float,
         sw,
         0.5,
@@ -644,9 +640,9 @@ class TestFit(unittest.TestCase):
     # Empty nnz (0 non-zero entries) should build an empty CSC index cleanly.
     empty_rows = jnp.zeros(0, dtype=jnp.int32)
     empty_cols = jnp.zeros(0, dtype=jnp.int32)
-    rows_csc, indptr = train._build_csc_index(empty_rows, empty_cols, 2)
-    self.assertEqual(rows_csc.shape, (0,))
-    self.assertEqual(indptr.tolist(), [0, 0, 0])
+    indexed_empty = train._build_indexed_dataset(empty_rows, empty_cols, 2)
+    self.assertEqual(indexed_empty.rows_csc.shape, (0,))
+    self.assertEqual(indexed_empty.indptr.tolist(), [0, 0, 0])
 
     # fit() with iters % out_span != 0 should write weights summing to `scores`,
     # and patience should trigger early stopping across scan chunks.
