@@ -14,6 +14,7 @@
 """Streamlined retraining meta-pipeline for BudouX models."""
 
 import argparse
+import contextlib
 import glob
 import os
 import shutil
@@ -22,11 +23,12 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+from collections.abc import Sequence
 
 LIB_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, LIB_PATH)
 
-from scripts import colab_runner, encode_data
+from scripts import encode_data
 
 KNBC_URL = "https://nlp.ist.i.kyoto-u.ac.jp/kuntt/KNBC_v1.0_090925_utf8.tar.bz2"
 WISESIGHT_URL = (
@@ -67,10 +69,21 @@ def get_split_prefix(lang: str) -> str:
   return f"unicode_{lang}"
 
 
+def _read_finetuning_lines(ft_files: Sequence[str]) -> list[str]:
+  """Reads non-empty, non-comment sentences across fine-tuning files."""
+  lines: list[str] = []
+  for ft_file in ft_files:
+    with open(ft_file, encoding="utf-8") as in_f:
+      for raw_line in in_f:
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+          continue
+        lines.append(line)
+  return lines
+
+
 def _build_train_cmd(
   *,
-  executable: list[str],
-  script_path: str,
   train_data: str,
   weights_path: str,
   log_path: str,
@@ -83,8 +96,8 @@ def _build_train_cmd(
 ) -> list[str]:
   """Builds the CLI command list to invoke `scripts/train.py`."""
   cmd = [
-    *executable,
-    script_path,
+    sys.executable,
+    "scripts/train.py",
     train_data,
     "-o",
     weights_path,
@@ -116,14 +129,23 @@ def run_retraining_pipeline(
   patience: int | None = None,
   algorithm: str = "logitboost",
   learning_rate: float | None = None,
-  colab: bool = False,
-  accelerator: str = "T4",
-  session_name: str | None = None,
+  work_dir: str | None = None,
+  skip_lint: bool = False,
 ) -> None:
   """Executes end-to-end dataset preparation, JAX fitting, and validation."""
 
   if not out_model:
     out_model = os.path.join("budoux", "models", f"{lang}.json")
+  out_dir = os.path.dirname(out_model)
+  if out_dir:
+    os.makedirs(out_dir, exist_ok=True)
+
+  # Fail fast on fine-tuning dataset issues before downloading corpora or training.
+  finetuning_pattern = os.path.join("data", "finetuning", lang, "*.txt")
+  ft_files = sorted(glob.glob(finetuning_pattern))
+  if ft_files and not skip_lint:
+    print(f"[Lint] Checking {len(ft_files)} fine-tuning dataset file(s)...")
+    subprocess.run([sys.executable, "scripts/lint_data.py", *ft_files], check=True)
 
   base_lang, flavor = parse_model_id(lang)
   prefix = get_split_prefix(lang)
@@ -189,22 +211,46 @@ def run_retraining_pipeline(
         prep_cmd.append("--line-break")
       subprocess.run(prep_cmd, check=True)
 
-  with tempfile.TemporaryDirectory() as tmp:
-    finetuning_pattern = os.path.join("data", "finetuning", lang, "*.txt")
-    ft_files = sorted(glob.glob(finetuning_pattern))
+  if work_dir:
+    os.makedirs(work_dir, exist_ok=True)
+    work_ctx: contextlib.AbstractContextManager[str] = contextlib.nullcontext(work_dir)
+  else:
+    work_ctx = tempfile.TemporaryDirectory()
+
+  with work_ctx as tmp:
+    encoded_train = os.path.join(tmp, "encoded.txt")
+    base_encoded = os.path.join(tmp, "base_encoded.txt")
+    ft_raw = os.path.join(tmp, "ft_raw.txt")
+    ft_encoded = os.path.join(tmp, "ft_encoded.txt")
+    cleaned_train = os.path.join(tmp, "cleaned.txt")
+    val_encoded = os.path.join(tmp, "val_encoded.txt")
+    weights_path = os.path.join(tmp, "weights.txt")
+    log_path = os.path.join(tmp, "train.log")
+    for path in (
+      encoded_train,
+      base_encoded,
+      ft_raw,
+      ft_encoded,
+      cleaned_train,
+      val_encoded,
+      weights_path,
+      log_path,
+    ):
+      if os.path.exists(path):
+        os.remove(path)
+
+    ft_lines = _read_finetuning_lines(ft_files) if ft_files else []
+    has_base = os.path.exists(train_file)
+    has_ft = bool(ft_lines)
 
     scale = 1
     if weight_factor is not None:
       scale = weight_factor
       print(f"[Scale] Using specified fine-tuning scale: {scale}x")
-    elif ft_files and os.path.exists(train_file):
+    elif has_ft and has_base:
       with open(train_file, encoding="utf-8") as in_f:
         base_s, _ = encode_data.normalize_input(in_f.read())
-      ft_text = ""
-      for ft_file in ft_files:
-        with open(ft_file, encoding="utf-8") as in_f:
-          ft_text += in_f.read()
-      ft_s, _ = encode_data.normalize_input(ft_text)
+      ft_s, _ = encode_data.normalize_input("\n".join(ft_lines))
       n_base = len(base_s)
       n_ft = len(ft_s)
       # Equalize total sample weight mass between the large base corpus
@@ -219,16 +265,8 @@ def run_retraining_pipeline(
         f"[Scale] Auto-balanced fine-tuning scale: {scale}x (base={n_base}, ft={n_ft})"
       )
 
-    encoded_train = os.path.join(tmp, "encoded.txt")
-    base_encoded = os.path.join(tmp, "base_encoded.txt")
-    ft_encoded = os.path.join(tmp, "ft_encoded.txt")
-    cleaned_train = os.path.join(tmp, "cleaned.txt")
-    val_encoded = os.path.join(tmp, "val_encoded.txt")
-    weights_path = os.path.join(tmp, "weights.txt")
-    log_path = os.path.join(tmp, "train.log")
-
     print("[Encode] Encoding feature boundaries...")
-    if os.path.exists(train_file):
+    if has_base:
       subprocess.run(
         [
           sys.executable,
@@ -242,12 +280,9 @@ def run_retraining_pipeline(
         check=True,
       )
 
-    if ft_files:
-      ft_raw = os.path.join(tmp, "ft_raw.txt")
+    if has_ft:
       with open(ft_raw, "w", encoding="utf-8") as out_f:
-        for ft_file in ft_files:
-          with open(ft_file, encoding="utf-8") as in_f:
-            shutil.copyfileobj(in_f, out_f)
+        out_f.write("\n".join(ft_lines) + "\n")
       subprocess.run(
         [
           sys.executable,
@@ -262,10 +297,10 @@ def run_retraining_pipeline(
       )
 
     with open(encoded_train, "w", encoding="utf-8") as out_f:
-      if os.path.exists(base_encoded):
+      if has_base and os.path.exists(base_encoded):
         with open(base_encoded, encoding="utf-8") as in_f:
           shutil.copyfileobj(in_f, out_f)
-      if os.path.exists(ft_encoded):
+      if has_ft and os.path.exists(ft_encoded):
         with open(ft_encoded, encoding="utf-8") as in_f:
           shutil.copyfileobj(in_f, out_f)
 
@@ -283,59 +318,28 @@ def run_retraining_pipeline(
       check=True,
     )
 
-    if os.path.exists(val_split):
+    has_val_split = os.path.exists(val_split)
+    if has_val_split:
       subprocess.run(
         [sys.executable, "scripts/encode_data.py", val_split, "-o", val_encoded],
         check=True,
       )
 
-    has_val = os.path.exists(val_encoded)
+    has_val = has_val_split and os.path.exists(val_encoded)
 
     print(f"[Train] Fitting JAX model ({iterations} iterations)...")
-    if colab:
-      sess = session_name or f"budoux-train-{accelerator}"
-      with colab_runner.ColabRunner(
-        session_name=sess, accelerator=accelerator
-      ) as runner:
-        runner.upload_file(cleaned_train, "/content/cleaned.txt")
-        runner.upload_file(
-          os.path.join(LIB_PATH, "scripts", "train.py"), "/content/train.py"
-        )
-        if has_val:
-          runner.upload_file(val_encoded, "/content/val_encoded.txt")
-
-        remote_args = _build_train_cmd(
-          executable=["python3", "-u"],
-          script_path="/content/train.py",
-          train_data="/content/cleaned.txt",
-          weights_path="/content/weights.txt",
-          log_path="/content/train.log",
-          iterations=iterations,
-          feature_thres=feature_thres,
-          algorithm=algorithm,
-          val_data="/content/val_encoded.txt" if has_val else None,
-          patience=patience,
-          learning_rate=learning_rate,
-        )
-
-        runner.exec_cmd(remote_args)
-        runner.download_file("/content/weights.txt", weights_path)
-
-    else:
-      train_cmd = _build_train_cmd(
-        executable=[sys.executable],
-        script_path="scripts/train.py",
-        train_data=cleaned_train,
-        weights_path=weights_path,
-        log_path=log_path,
-        iterations=iterations,
-        feature_thres=feature_thres,
-        algorithm=algorithm,
-        val_data=val_encoded if has_val else None,
-        patience=patience,
-        learning_rate=learning_rate,
-      )
-      subprocess.run(train_cmd, check=True)
+    train_cmd = _build_train_cmd(
+      train_data=cleaned_train,
+      weights_path=weights_path,
+      log_path=log_path,
+      iterations=iterations,
+      feature_thres=feature_thres,
+      algorithm=algorithm,
+      val_data=val_encoded if has_val else None,
+      patience=patience,
+      learning_rate=learning_rate,
+    )
+    subprocess.run(train_cmd, check=True)
 
     print(f"[Export] Exporting compact JSON model to {out_model}...")
     build_cmd = [
@@ -379,7 +383,8 @@ def run_retraining_pipeline(
       )
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
+  """Builds the CLI argument parser for run_training_pipeline."""
   parser = argparse.ArgumentParser(
     description="Streamlined retraining meta-pipeline for BudouX models."
   )
@@ -438,19 +443,24 @@ def main() -> None:
     help="Learning rate (shrinkage factor) for LogitBoost training.",
   )
   parser.add_argument(
-    "--colab", action="store_true", help="Offload JAX training step to remote Colab VM."
-  )
-  parser.add_argument(
-    "--accelerator",
+    "--work-dir",
     type=str,
-    default="T4",
-    help="Accelerator type for Colab VM (default: T4)",
+    default=None,
+    help=(
+      "Optional directory to retain intermediate encoded/cleaned datasets, "
+      "weights, and training logs instead of deleting them in a temp dir."
+    ),
   )
-
   parser.add_argument(
-    "--session-name", type=str, default=None, help="Remote Colab session identifier"
+    "--skip-lint",
+    action="store_true",
+    help="Skip running scripts/lint_data.py on fine-tuning datasets before encoding.",
   )
-  args = parser.parse_args()
+  return parser
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+  args = build_parser().parse_args(argv)
   run_retraining_pipeline(
     lang=args.lang,
     iterations=args.iter,
@@ -461,9 +471,8 @@ def main() -> None:
     patience=args.patience,
     algorithm=args.algorithm,
     learning_rate=args.learning_rate,
-    colab=args.colab,
-    accelerator=args.accelerator,
-    session_name=args.session_name,
+    work_dir=args.work_dir,
+    skip_lint=args.skip_lint,
   )
 
 

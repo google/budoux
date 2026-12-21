@@ -15,8 +15,9 @@
 
 import json
 import os
+import subprocess
+import sys
 import tempfile
-import typing
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -26,24 +27,29 @@ from scripts import run_training_pipeline
 
 
 class TestRunTrainingPipeline(unittest.TestCase):
+  @patch("glob.glob", return_value=[])
   @patch("subprocess.run")
-  def test_run_retraining_pipeline_subprocess(self, mock_run: typing.Any) -> None:
+  def test_run_retraining_pipeline_subprocess(
+    self, mock_run: MagicMock, _mock_glob: MagicMock
+  ) -> None:
     with tempfile.TemporaryDirectory() as tmp_dir:
       split_dir = os.path.join(tmp_dir, "splits")
       os.makedirs(split_dir, exist_ok=True)
       with open(os.path.join(split_dir, "knbc_train.txt"), "w") as f:
         f.write("test sentence\n")
 
-      out_model = os.path.join(tmp_dir, "model.json")
+      out_model = os.path.join(tmp_dir, "nested", "dir", "model.json")
       run_training_pipeline.run_retraining_pipeline(
         lang="ja", iterations=10, split_dir=split_dir, out_model=out_model
       )
 
+      self.assertTrue(os.path.isdir(os.path.dirname(out_model)))
       self.assertGreaterEqual(mock_run.call_count, 4)
 
+  @patch("glob.glob", return_value=[])
   @patch("subprocess.run")
   def test_run_retraining_pipeline_learning_rate_forwarding(
-    self, mock_run: typing.Any
+    self, mock_run: MagicMock, _mock_glob: MagicMock
   ) -> None:
     with tempfile.TemporaryDirectory() as tmp_dir:
       split_dir = os.path.join(tmp_dir, "splits")
@@ -72,8 +78,6 @@ class TestRunTrainingPipeline(unittest.TestCase):
 
   def test_build_train_cmd_required_args(self) -> None:
     cmd = run_training_pipeline._build_train_cmd(
-      executable=["python3", "-u"],
-      script_path="scripts/train.py",
       train_data="cleaned.txt",
       weights_path="weights.txt",
       log_path="train.log",
@@ -84,8 +88,7 @@ class TestRunTrainingPipeline(unittest.TestCase):
     self.assertEqual(
       cmd,
       [
-        "python3",
-        "-u",
+        sys.executable,
         "scripts/train.py",
         "cleaned.txt",
         "-o",
@@ -103,8 +106,6 @@ class TestRunTrainingPipeline(unittest.TestCase):
 
   def test_build_train_cmd_optional_args(self) -> None:
     cmd = run_training_pipeline._build_train_cmd(
-      executable=["python3"],
-      script_path="scripts/train.py",
       train_data="cleaned.txt",
       weights_path="weights.txt",
       log_path="train.log",
@@ -119,13 +120,16 @@ class TestRunTrainingPipeline(unittest.TestCase):
       cmd[-6:], ["--val-data", "val.txt", "--patience", "5", "--learning-rate", "0.3"]
     )
 
-  def test_run_retraining_pipeline_generates_valid_json(self) -> None:
+  @patch("glob.glob", return_value=[])
+  def test_run_retraining_pipeline_generates_valid_json(
+    self, _mock_glob: MagicMock
+  ) -> None:
     pytest.importorskip("jax")
     with tempfile.TemporaryDirectory() as tmp_dir:
       split_dir = os.path.join(tmp_dir, "splits")
       os.makedirs(split_dir, exist_ok=True)
       with open(os.path.join(split_dir, "knbc_train.txt"), "w", encoding="utf-8") as f:
-        f.write("今日▁は▁良い▁天気▁です。\n")
+        f.write("今日▁は▁良い▁天気▁です。\n今日▁は▁良い▁日▁です。\n")
       with open(os.path.join(split_dir, "knbc_val.txt"), "w", encoding="utf-8") as f:
         f.write("明日▁も▁晴れ▁です。\n")
 
@@ -143,95 +147,232 @@ class TestRunTrainingPipeline(unittest.TestCase):
         model_data = json.load(f)
       self.assertIsInstance(model_data, dict)
 
-  @patch("scripts.colab_runner.ColabRunner")
+  @patch("glob.glob")
   @patch("subprocess.run")
-  def test_run_retraining_pipeline_colab(
-    self, mock_run: MagicMock, mock_colab_runner_cls: MagicMock
+  def test_auto_lint_runs_and_can_be_skipped(
+    self, mock_run: MagicMock, mock_glob: MagicMock
   ) -> None:
-    mock_runner = MagicMock()
-    mock_colab_runner_cls.return_value.__enter__.return_value = mock_runner
-
     with tempfile.TemporaryDirectory() as tmp_dir:
       split_dir = os.path.join(tmp_dir, "splits")
       os.makedirs(split_dir, exist_ok=True)
-      with open(os.path.join(split_dir, "knbc_train.txt"), "w") as f:
-        f.write("test sentence\n")
+      with open(os.path.join(split_dir, "knbc_train.txt"), "w", encoding="utf-8") as f:
+        f.write("今日▁は▁晴れ。\n")
+      ft_file = os.path.join(tmp_dir, "issue_1.txt")
+      with open(ft_file, "w", encoding="utf-8") as f:
+        f.write("明日▁も▁晴れ。\n")
+      mock_glob.return_value = [ft_file]
+
       out_model = os.path.join(tmp_dir, "model.json")
-
-      def fake_download(remote_path: str, local_path: str) -> None:
-
-        if remote_path == "/content/weights.txt":
-          with open(local_path, "w") as f:
-            f.write("foo\t1.0\n")
-
-      mock_runner.download_file.side_effect = fake_download
-
       run_training_pipeline.run_retraining_pipeline(
         lang="ja",
         iterations=10,
         split_dir=split_dir,
         out_model=out_model,
-        colab=True,
-        accelerator="T4",
+        skip_lint=False,
       )
-
-      mock_colab_runner_cls.assert_called_once_with(
-        session_name="budoux-train-T4", accelerator="T4"
-      )
-      mock_runner.exec_cmd.assert_called_once_with(
-        [
-          "python3",
-          "-u",
-          "/content/train.py",
-          "/content/cleaned.txt",
-          "-o",
-          "/content/weights.txt",
-          "--log",
-          "/content/train.log",
-          "--iter",
-          "10",
-          "--feature-thres",
-          "2",
-          "--algorithm",
-          "logitboost",
-        ]
-      )
-
-      uploaded_remote_paths = [
-        call[0][1] for call in mock_runner.upload_file.call_args_list
+      lint_calls = [
+        call[0][0]
+        for call in mock_run.call_args_list
+        if "scripts/lint_data.py" in call[0][0]
       ]
-      self.assertIn("/content/cleaned.txt", uploaded_remote_paths)
-      self.assertIn("/content/train.py", uploaded_remote_paths)
+      self.assertEqual(len(lint_calls), 1)
+      self.assertIn(ft_file, lint_calls[0])
 
-  @patch("scripts.colab_runner.ColabRunner")
+      mock_run.reset_mock()
+      run_training_pipeline.run_retraining_pipeline(
+        lang="ja",
+        iterations=10,
+        split_dir=split_dir,
+        out_model=out_model,
+        skip_lint=True,
+      )
+      lint_calls = [
+        call[0][0]
+        for call in mock_run.call_args_list
+        if "scripts/lint_data.py" in call[0][0]
+      ]
+      self.assertEqual(lint_calls, [])
+
+  @patch("glob.glob", return_value=[])
   @patch("subprocess.run")
-  def test_colab_download_failure_does_not_mask_error(
-    self, mock_run: MagicMock, mock_colab_runner_cls: MagicMock
+  def test_auto_lint_not_called_without_ft_files(
+    self, mock_run: MagicMock, _mock_glob: MagicMock
   ) -> None:
-    mock_runner = MagicMock()
-    mock_colab_runner_cls.return_value.__enter__.return_value = mock_runner
-    mock_runner.exec_cmd.side_effect = RuntimeError("Remote execution failed")
-
     with tempfile.TemporaryDirectory() as tmp_dir:
       split_dir = os.path.join(tmp_dir, "splits")
       os.makedirs(split_dir, exist_ok=True)
-      with open(os.path.join(split_dir, "knbc_train.txt"), "w") as f:
-        f.write("test sentence\n")
+      with open(os.path.join(split_dir, "knbc_train.txt"), "w", encoding="utf-8") as f:
+        f.write("今日▁は▁晴れ。\n")
 
       out_model = os.path.join(tmp_dir, "model.json")
-      with self.assertRaises(RuntimeError) as cm:
-        run_training_pipeline.run_retraining_pipeline(
-          lang="ja", iterations=10, split_dir=split_dir, out_model=out_model, colab=True
-        )
-      self.assertEqual(str(cm.exception), "Remote execution failed")
+      run_training_pipeline.run_retraining_pipeline(
+        lang="ja",
+        iterations=10,
+        split_dir=split_dir,
+        out_model=out_model,
+        skip_lint=False,
+      )
+      lint_calls = [
+        call[0][0]
+        for call in mock_run.call_args_list
+        if "scripts/lint_data.py" in call[0][0]
+      ]
+      self.assertEqual(lint_calls, [])
 
+  @patch("urllib.request.urlretrieve")
+  @patch("glob.glob")
   @patch("subprocess.run")
-  def test_run_retraining_pipeline_auto_balance(self, mock_run: MagicMock) -> None:
+  def test_auto_lint_failure_aborts_before_dataset_download(
+    self, mock_run: MagicMock, mock_glob: MagicMock, mock_urlretrieve: MagicMock
+  ) -> None:
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      ft_file = os.path.join(tmp_dir, "issue_bad.txt")
+      with open(ft_file, "w", encoding="utf-8") as f:
+        f.write("bad▁▁line\n")
+      mock_glob.return_value = [ft_file]
+      mock_run.side_effect = subprocess.CalledProcessError(1, ["lint_data.py"])
+
+      with self.assertRaises(subprocess.CalledProcessError):
+        run_training_pipeline.run_retraining_pipeline(
+          lang="ja",
+          iterations=10,
+          split_dir=os.path.join(tmp_dir, "missing_splits"),
+          out_model=os.path.join(tmp_dir, "model.json"),
+        )
+
+      mock_urlretrieve.assert_not_called()
+      self.assertEqual(mock_run.call_count, 1)
+      self.assertIn("scripts/lint_data.py", mock_run.call_args[0][0])
+
+  @patch("glob.glob")
+  @patch("subprocess.run")
+  def test_ft_files_strip_comments_and_preserve_line_breaks(
+    self, mock_run: MagicMock, mock_glob: MagicMock
+  ) -> None:
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      split_dir = os.path.join(tmp_dir, "splits")
+      work_dir = os.path.join(tmp_dir, "work")
+      os.makedirs(split_dir, exist_ok=True)
+      with open(os.path.join(split_dir, "knbc_train.txt"), "w", encoding="utf-8") as f:
+        f.write("今日▁は▁晴れ。\n")
+      ft1 = os.path.join(tmp_dir, "issue_1.txt")
+      ft2 = os.path.join(tmp_dir, "issue_2.txt")
+      # ft1 intentionally omits trailing newline and includes a comment + blank line.
+      with open(ft1, "w", encoding="utf-8") as f:
+        f.write("# comment line\n\n最初▁の▁文。")
+      with open(ft2, "w", encoding="utf-8") as f:
+        f.write("次▁の▁文。\n")
+      mock_glob.return_value = [ft1, ft2]
+
+      run_training_pipeline.run_retraining_pipeline(
+        lang="ja",
+        iterations=10,
+        split_dir=split_dir,
+        out_model=os.path.join(tmp_dir, "model.json"),
+        work_dir=work_dir,
+        skip_lint=True,
+      )
+
+      with open(os.path.join(work_dir, "ft_raw.txt"), encoding="utf-8") as f:
+        self.assertEqual(f.read(), "最初▁の▁文。\n次▁の▁文。\n")
+
+  @patch("glob.glob", return_value=[])
+  @patch("subprocess.run")
+  def test_work_dir_retains_intermediate_paths(
+    self, mock_run: MagicMock, _mock_glob: MagicMock
+  ) -> None:
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      split_dir = os.path.join(tmp_dir, "splits")
+      work_dir = os.path.join(tmp_dir, "work")
+      os.makedirs(split_dir, exist_ok=True)
+      with open(os.path.join(split_dir, "knbc_train.txt"), "w", encoding="utf-8") as f:
+        f.write("今日▁は▁晴れ。\n")
+
+      out_model = os.path.join(tmp_dir, "model.json")
+      run_training_pipeline.run_retraining_pipeline(
+        lang="ja",
+        iterations=10,
+        split_dir=split_dir,
+        out_model=out_model,
+        work_dir=work_dir,
+      )
+
+      self.assertTrue(os.path.isdir(work_dir))
+      self.assertTrue(os.path.exists(os.path.join(work_dir, "encoded.txt")))
+      train_calls = [
+        call[0][0]
+        for call in mock_run.call_args_list
+        if "scripts/train.py" in call[0][0]
+      ]
+      self.assertEqual(len(train_calls), 1)
+      self.assertIn(os.path.join(work_dir, "cleaned.txt"), train_calls[0])
+      self.assertIn(os.path.join(work_dir, "weights.txt"), train_calls[0])
+
+  @patch("glob.glob", return_value=[])
+  @patch("subprocess.run")
+  def test_work_dir_cleans_stale_artifacts_and_empty_string_uses_tempdir(
+    self, mock_run: MagicMock, _mock_glob: MagicMock
+  ) -> None:
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      split_dir = os.path.join(tmp_dir, "splits")
+      work_dir = os.path.join(tmp_dir, "work")
+      os.makedirs(split_dir, exist_ok=True)
+      os.makedirs(work_dir, exist_ok=True)
+      with open(os.path.join(split_dir, "knbc_train.txt"), "w", encoding="utf-8") as f:
+        f.write("今日▁は▁晴れ。\n")
+      for stale in ("ft_encoded.txt", "val_encoded.txt"):
+        with open(os.path.join(work_dir, stale), "w", encoding="utf-8") as f:
+          f.write("STALE\n")
+
+      out_model = os.path.join(tmp_dir, "model.json")
+      run_training_pipeline.run_retraining_pipeline(
+        lang="ja",
+        iterations=10,
+        split_dir=split_dir,
+        out_model=out_model,
+        work_dir=work_dir,
+      )
+
+      for stale in ("ft_encoded.txt", "val_encoded.txt"):
+        self.assertFalse(os.path.exists(os.path.join(work_dir, stale)))
+      train_calls = [
+        call[0][0]
+        for call in mock_run.call_args_list
+        if "scripts/train.py" in call[0][0]
+      ]
+      self.assertEqual(len(train_calls), 1)
+      self.assertNotIn("--val-data", train_calls[0])
+
+      # Empty string work_dir should fall back to TemporaryDirectory cleanly.
+      run_training_pipeline.run_retraining_pipeline(
+        lang="ja", iterations=10, split_dir=split_dir, out_model=out_model, work_dir=""
+      )
+
+  @patch("scripts.run_training_pipeline.run_retraining_pipeline")
+  def test_main_forwards_work_dir_and_skip_lint(self, mock_pipeline: MagicMock) -> None:
+    run_training_pipeline.main(
+      ["--lang", "ja", "--iter", "100", "--work-dir", "/tmp/w", "--skip-lint"]
+    )
+    mock_pipeline.assert_called_once()
+    kwargs = mock_pipeline.call_args.kwargs
+    self.assertEqual(kwargs["work_dir"], "/tmp/w")
+    self.assertTrue(kwargs["skip_lint"])
+
+  @patch("glob.glob")
+  @patch("subprocess.run")
+  def test_run_retraining_pipeline_auto_balance(
+    self, mock_run: MagicMock, mock_glob: MagicMock
+  ) -> None:
     with tempfile.TemporaryDirectory() as tmp_dir:
       split_dir = os.path.join(tmp_dir, "splits")
       os.makedirs(split_dir, exist_ok=True)
-      with open(os.path.join(split_dir, "knbc_train.txt"), "w") as f:
-        f.write("test sentence\n")
+      # Base corpus = 50 chars, fine-tuning = 10 chars => expected scale = 5.
+      with open(os.path.join(split_dir, "knbc_train.txt"), "w", encoding="utf-8") as f:
+        f.write("あ▁" * 50 + "\n")
+      ft_file = os.path.join(tmp_dir, "issue_1.txt")
+      with open(ft_file, "w", encoding="utf-8") as f:
+        f.write("# comment ignored in n_ft\n" + "い▁" * 10 + "\n")
+      mock_glob.return_value = [ft_file]
 
       out_model = os.path.join(tmp_dir, "model.json")
       run_training_pipeline.run_retraining_pipeline(
@@ -242,19 +383,17 @@ class TestRunTrainingPipeline(unittest.TestCase):
         weight_factor=None,
       )
 
-      # Check that subprocess.run was called for encode_data with --scale
       encode_calls = [
         call[0][0]
         for call in mock_run.call_args_list
         if "scripts/encode_data.py" in call[0][0]
       ]
-      self.assertGreaterEqual(len(encode_calls), 1)
-      # Find the call for ft_raw
       ft_calls = [
         call for call in encode_calls if any("ft_raw.txt" in str(arg) for arg in call)
       ]
-      if ft_calls:
-        self.assertIn("--scale", ft_calls[0])
+      self.assertEqual(len(ft_calls), 1)
+      scale_idx = ft_calls[0].index("--scale") + 1
+      self.assertEqual(ft_calls[0][scale_idx], "5")
 
   @patch("glob.glob")
   @patch("subprocess.run")
@@ -297,8 +436,11 @@ class TestRunTrainingPipeline(unittest.TestCase):
         ft_calls[0][scale_idx], str(run_training_pipeline.MAX_AUTO_WEIGHT_SCALE)
       )
 
+  @patch("glob.glob", return_value=[])
   @patch("subprocess.run")
-  def test_run_retraining_pipeline_unicode_lang(self, mock_run: MagicMock) -> None:
+  def test_run_retraining_pipeline_unicode_lang(
+    self, mock_run: MagicMock, _mock_glob: MagicMock
+  ) -> None:
     with tempfile.TemporaryDirectory() as tmp_dir:
       split_dir = os.path.join(tmp_dir, "splits")
       out_model = os.path.join(tmp_dir, "zh-hans.json")
@@ -316,9 +458,10 @@ class TestRunTrainingPipeline(unittest.TestCase):
       self.assertIn("--line-break", prep_calls[0])
       self.assertIn("--split-dir", prep_calls[0])
 
+  @patch("glob.glob", return_value=[])
   @patch("subprocess.run")
   def test_run_retraining_pipeline_word_flavor_omits_line_break(
-    self, mock_run: MagicMock
+    self, mock_run: MagicMock, _mock_glob: MagicMock
   ) -> None:
     with tempfile.TemporaryDirectory() as tmp_dir:
       split_dir = os.path.join(tmp_dir, "splits")
@@ -337,10 +480,11 @@ class TestRunTrainingPipeline(unittest.TestCase):
       self.assertNotIn("--line-break", prep_calls[0])
       self.assertIn("--split-dir", prep_calls[0])
 
+  @patch("glob.glob", return_value=[])
   @patch("urllib.request.urlretrieve")
   @patch("subprocess.run")
   def test_run_retraining_pipeline_wisesight_lang(
-    self, mock_run: MagicMock, mock_urlretrieve: MagicMock
+    self, mock_run: MagicMock, mock_urlretrieve: MagicMock, _mock_glob: MagicMock
   ) -> None:
     with tempfile.TemporaryDirectory() as tmp_dir:
       split_dir = os.path.join(tmp_dir, "splits")

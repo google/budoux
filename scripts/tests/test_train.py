@@ -597,6 +597,32 @@ class TestFit(unittest.TestCase):
     )
     self.assertEqual(scores.shape[0], len(features))
 
+  def test_fit_clears_stale_best_weights(self) -> None:
+    with tempfile.NamedTemporaryFile(delete=False) as tf:
+      weights_file_path = tf.name
+      self.addCleanup(os.remove, tf.name)
+    with tempfile.NamedTemporaryFile(delete=False) as tf:
+      log_file_path = tf.name
+      self.addCleanup(os.remove, tf.name)
+    stale_best_path = weights_file_path + '.best'
+    with open(stale_best_path, 'w', encoding='utf-8') as f:
+      f.write('STALE\t999.0\n')
+    dataset = train.Dataset(jnp.array([0, 1]), jnp.array([0, 1]), jnp.array([1, 1]))
+    train.fit(
+      dataset,
+      None,
+      ['a', 'b'],
+      iters=1,
+      weights_filename=weights_file_path,
+      log_filename=log_file_path,
+      out_span=1,
+      patience=2,
+      algorithm='logitboost',
+    )
+    self.assertFalse(os.path.exists(stale_best_path))
+    with open(weights_file_path, encoding='utf-8') as f:
+      self.assertNotIn('STALE', f.read())
+
   def test_fit_invalid_learning_rate(self) -> None:
     with tempfile.NamedTemporaryFile(delete=False) as tf:
       weights_file_path = tf.name
