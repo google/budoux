@@ -159,6 +159,22 @@ class TestTextArguments(unittest.TestCase):
     block_unstyled = main._main(['-H', '--no-style', '<p>今日はとても天気です。</p>'])
     self.assertEqual(block_unstyled, '<p>今日は\u200bとても\u200b天気です。</p>')
 
+  def test_cmdargs_json_multiline(self) -> None:
+    output = main._main(['--json', '今日は晴天です。\n\n明日は雨です。'])
+
+    self.assertEqual(
+      output, '[\n  ["今日は", "晴天です。"],\n  [],\n  ["明日は", "雨です。"]\n]'
+    )
+
+  def test_cmdargs_json_empty_input(self) -> None:
+    self.assertEqual(main._main(['--json', '']), '[]')
+
+  def test_cmdargs_json_html_conflict(self) -> None:
+    with self.assertRaises(SystemExit) as cm:
+      main.parse_args(['--json', '--html'])
+
+    self.assertEqual(cm.exception.code, 2)
+
   def test_cmdargs_multi_html(self) -> None:
     cmdargs = ['-H', '今日は<b>とても天気</b>です。', 'これは<b>テスト</b>です。']
     with self.assertRaises(SystemExit) as cm:
