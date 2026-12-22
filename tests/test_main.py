@@ -14,9 +14,11 @@
 """Tests the BudouX CLI."""
 
 import io
+import json
 import sys
 import unittest
 from os.path import abspath, dirname, join
+from unittest.mock import patch
 
 from budoux import main
 
@@ -101,6 +103,14 @@ class TestModelOption(unittest.TestCase):
 
 
 class TestTextArguments(unittest.TestCase):
+  def test_json_ignores_text_formatting_options(self) -> None:
+    text = '今日は晴天です。\n明日は雨です。'
+    expected = json.loads(main._main(['--json', text]))
+    output = main._main(['--json', '--sep', '|', '--delim', '@', '--no-style', text])
+
+    self.assertEqual(json.loads(output), expected)
+    self.assertEqual(expected, [['今日は', '晴天です。'], ['明日は', '雨です。']])
+
   def test_cmdargs_single_text(self) -> None:
     cmdargs = ['これはテストです。']
     output = main._main(cmdargs)
@@ -159,6 +169,22 @@ class TestTextArguments(unittest.TestCase):
     block_unstyled = main._main(['-H', '--no-style', '<p>今日はとても天気です。</p>'])
     self.assertEqual(block_unstyled, '<p>今日は\u200bとても\u200b天気です。</p>')
 
+  def test_cmdargs_json_multiline(self) -> None:
+    output = main._main(['--json', '今日は晴天です。\n\n明日は雨です。'])
+
+    self.assertEqual(
+      output, '[\n  ["今日は", "晴天です。"],\n  [],\n  ["明日は", "雨です。"]\n]'
+    )
+
+  def test_cmdargs_json_empty_input(self) -> None:
+    self.assertEqual(main._main(['--json', '']), '[]')
+
+  def test_cmdargs_json_html_conflict(self) -> None:
+    with self.assertRaises(SystemExit) as cm:
+      main.parse_args(['--json', '--html'])
+
+    self.assertEqual(cm.exception.code, 2)
+
   def test_cmdargs_multi_html(self) -> None:
     cmdargs = ['-H', '今日は<b>とても天気</b>です。', 'これは<b>テスト</b>です。']
     with self.assertRaises(SystemExit) as cm:
@@ -168,6 +194,22 @@ class TestTextArguments(unittest.TestCase):
 
 
 class TestStdin(unittest.TestCase):
+  def test_json_stdin(self) -> None:
+    for text, expected in (
+      ('', []),
+      (
+        '今日は晴天です。\n\n明日は雨です。\n',
+        [['今日は', '晴天です。'], [], ['明日は', '雨です。']],
+      ),
+    ):
+      with (
+        self.subTest(text=text),
+        patch('sys.stdin', io.StringIO(text)),
+        patch('sys.stdout', new_callable=io.StringIO) as stdout,
+      ):
+        main.main(['--json'])
+        self.assertEqual(json.loads(stdout.getvalue()), expected)
+
   def test_cmdargs_blank_stdin(self) -> None:
     with open(
       join(abspath(dirname(__file__)), "in/1.in"), encoding=sys.getdefaultencoding()
