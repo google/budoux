@@ -565,6 +565,8 @@ def fit(
   best_val_fscore = -1.0
   patience_counter = 0
   best_weights_path = weights_filename + '.best'
+  if os.path.exists(best_weights_path):
+    os.remove(best_weights_path)
 
   if algorithm == 'logitboost':
     F = jnp.zeros(N_train, dtype=jnp.float32)
