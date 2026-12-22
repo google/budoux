@@ -597,6 +597,101 @@ class TestFit(unittest.TestCase):
     )
     self.assertEqual(scores.shape[0], len(features))
 
+  def test_scan_parity_with_single_step_updates(self) -> None:
+    # Dense-break dataset where unconstrained steps push sum(scores) below
+    # DEFAULT_MIN_SCORE_SUM, plus a duplicate (row=0, col=0) pair and an
+    # out-of-bounds col=99 to verify idempotency and OOB handling.
+    rows = jnp.array([0, 0, 0, 1, 2, 3, 4], dtype=jnp.int32)
+    cols = jnp.array([0, 0, 99, 1, 2, 0, 1], dtype=jnp.int32)
+    Y_raw = jnp.array([1, 1, 1, 1, -1])
+    M, N = 3, 5
+    indexed = train._build_indexed_dataset(rows, cols, M)
+    Y_float = (Y_raw > 0).astype(jnp.float32)
+    sw = jnp.abs(Y_raw).astype(jnp.float32)
+
+    for min_sum in (train.DEFAULT_MIN_SCORE_SUM, None):
+      F_ref = jnp.zeros(N, dtype=jnp.float32)
+      s_ref = jnp.zeros(M, dtype=jnp.float32)
+      ref_idxs: list[int] = []
+      ref_vals: list[float] = []
+      for _ in range(12):
+        F_ref, s_ref, idx, val = train.update_logitboost(
+          F_ref, s_ref, rows, cols, M, N, Y_float, sw, 0.5, min_sum
+        )
+        ref_idxs.append(int(idx))
+        ref_vals.append(float(val))
+      F_scan, s_scan, scan_idxs, scan_vals = train._scan_logitboost_steps(
+        jnp.zeros(N, dtype=jnp.float32),
+        jnp.zeros(M, dtype=jnp.float32),
+        indexed,
+        Y_float,
+        sw,
+        0.5,
+        min_sum,
+        12,
+      )
+      self.assertEqual(scan_idxs.tolist(), ref_idxs)
+      for sv, rv in zip(scan_vals.tolist(), ref_vals, strict=True):
+        self.assertAlmostEqual(sv, rv, places=6)
+      self.assertLess(float(jnp.max(jnp.abs(s_scan - s_ref))), 1e-6)
+      self.assertLess(float(jnp.max(jnp.abs(F_scan - F_ref))), 1e-6)
+
+  def test_scan_empty_nnz_and_logitboost_early_stopping_tail_chunk(self) -> None:
+    # Empty nnz (0 non-zero entries) should build an empty CSC index cleanly.
+    empty_rows = jnp.zeros(0, dtype=jnp.int32)
+    empty_cols = jnp.zeros(0, dtype=jnp.int32)
+    indexed_empty = train._build_indexed_dataset(empty_rows, empty_cols, 2)
+    self.assertEqual(indexed_empty.rows_csc.shape, (0,))
+    self.assertEqual(indexed_empty.indptr.tolist(), [0, 0, 0])
+
+    # fit() with iters % out_span != 0 should write weights summing to `scores`,
+    # and patience should trigger early stopping across scan chunks.
+    with tempfile.NamedTemporaryFile(delete=False) as tf:
+      weights_file_path = tf.name
+      self.addCleanup(os.remove, tf.name)
+    with tempfile.NamedTemporaryFile(delete=False) as tf:
+      log_file_path = tf.name
+      self.addCleanup(os.remove, tf.name)
+    dataset = train.Dataset(
+      jnp.array([0, 1, 2, 3]), jnp.array([0, 1, 0, 1]), jnp.array([1, -1, 1, -1])
+    )
+    features = ['a', 'b']
+    scores = train.fit(
+      dataset,
+      dataset,
+      features,
+      iters=5,
+      weights_filename=weights_file_path,
+      log_filename=log_file_path,
+      out_span=2,
+      algorithm='logitboost',
+    )
+    summed = {'a': 0.0, 'b': 0.0}
+    with open(weights_file_path, encoding='utf-8') as f:
+      for line in f:
+        feat, val = line.strip().split('\t')
+        summed[feat] += float(val)
+    self.assertAlmostEqual(summed['a'], float(scores[0]), places=4)
+    self.assertAlmostEqual(summed['b'], float(scores[1]), places=4)
+
+    # Early stopping should halt before all 10 chunks complete.
+    scores_es = train.fit(
+      dataset,
+      dataset,
+      features,
+      iters=20,
+      weights_filename=weights_file_path,
+      log_filename=log_file_path,
+      out_span=2,
+      patience=2,
+      algorithm='logitboost',
+    )
+    with open(log_file_path, encoding='utf-8') as f:
+      log_rows = f.read().strip().splitlines()
+    # Header + at most 4 evaluations (1 improvement + 2 patience) << 11 rows.
+    self.assertLess(len(log_rows), 10)
+    self.assertEqual(scores_es.shape, (2,))
+
   def test_fit_invalid_learning_rate(self) -> None:
     with tempfile.NamedTemporaryFile(delete=False) as tf:
       weights_file_path = tf.name
