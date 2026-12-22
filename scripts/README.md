@@ -11,7 +11,7 @@ flowchart TB
         direction TB
         KNBC_RAW["curl Download<br>KNBC_v1.0_090925_utf8.tar.bz2"] --> KNBC_PREP["prepare_knbc.py"]
         KNBC_PREP --> KNBC_SRC["source_knbc.txt<br>(Full Unsplit Corpus)"]
-        
+
         KNBC_PREP -->|"80% Train Split (--split-dir)"| KNBC_TRAIN["knbc_train.txt"]
         KNBC_PREP -->|"10% Val Split (--split-dir)"| KNBC_VAL["knbc_val.txt"]
         KNBC_PREP -->|"10% Test Split (--split-dir)"| KNBC_TEST["knbc_test.txt<br>(Generalization Benchmark)"]
@@ -29,19 +29,19 @@ flowchart TB
         direction TB
         STAGING -->|"Training variations"| SYNTH_STORE["data/finetuning/ja/issue_*.txt<br>(Issue-specific Samples)"]
         STAGING -->|"Distinct holdout cases"| REG_TSV["tests/quality/ja.tsv<br>(Canonical Test Suite)"]
-        SYNTH_STORE -.->|"Manual integrity check"| LINT_PY["lint_data.py"]
     end
 
     %% Phase 4: Data Merging & Training Loop
     subgraph P4 ["4. Data Encoding & JAX Training Loop (run_training_pipeline.py)"]
         direction TB
-        KNBC_TRAIN -->|"encode_data.py --scale 1"| BASE_ENC["base_encoded.txt<br>(temp dir)"]
-        SYNTH_STORE -->|"encode_data.py --scale <scale>"| FT_ENC["ft_encoded.txt<br>(temp dir)"]
+        SYNTH_STORE -->|"Fail-fast auto-lint (lint_data.py)"| FT_LINT["Validated Fine-Tuning Data"]
+        KNBC_TRAIN -->|"encode_data.py --scale 1"| BASE_ENC["base_encoded.txt<br>(temp or --work-dir)"]
+        FT_LINT -->|"encode_data.py --scale <scale>"| FT_ENC["ft_encoded.txt<br>(temp or --work-dir)"]
 
-        BASE_ENC --> ENCODED_TXT["encoded.txt<br>(temp dir)"]
+        BASE_ENC --> ENCODED_TXT["encoded.txt<br>(temp or --work-dir)"]
         FT_ENC --> ENCODED_TXT
         ENCODED_TXT --> CONFLICT_PY["Conflict Resolution<br>(find_conflicts.py -t 0.8)"]
-        CONFLICT_PY --> TRAIN_PY["JAX Boosting Training<br>(train.py --algorithm=logitboost --iter=200000)"]
+        CONFLICT_PY --> TRAIN_PY["JAX LogitBoost Training<br>(train.py --iter=200000)"]
 
         TRAIN_PY --> BUILD_PY["Model Compilation<br>(build_model.py)"]
     end
@@ -57,7 +57,7 @@ flowchart TB
     end
 
     %% Direct Connections (Validation Feature Encoding)
-    KNBC_VAL -->|"encode_data.py"| VAL_ENCODED["val_encoded.txt<br>(temp dir)"]
+    KNBC_VAL -->|"encode_data.py"| VAL_ENCODED["val_encoded.txt<br>(temp or --work-dir)"]
     VAL_ENCODED -->|"Validation Loss Monitoring"| TRAIN_PY
 
     %% Border Styles
@@ -259,10 +259,9 @@ optional `--log` arg.
 You can use these metrics to evaluate if the model is underfitting or
 overfitting during the training.
 
-The machine learning algorithm employed behind is [AdaBoost](https://en.wikipedia.org/wiki/AdaBoost)
-or [LogitBoost](https://en.wikipedia.org/wiki/LogitBoost) (configurable via
-`--algorithm=adaboost|logitboost`, with `--learning-rate` shrinkage for
-LogitBoost and optional `--patience` validation-based early stopping),
+The machine learning algorithm employed behind is [LogitBoost](https://en.wikipedia.org/wiki/LogitBoost)
+(with optional `--learning-rate` shrinkage and `--patience` validation-based
+early stopping),
 which calculates how much each feature contributes to the end of a segment.
 Each contribution is reprensented by a score, which can be a positive or
 negative value; a positive value means positive contribution, while a negative
@@ -400,9 +399,8 @@ This script is where to add code when we need to support other formats.
 
 When a model file misclassifies character transition boundaries in specific edge
 cases (for example, missing phrase segmentations across newly observed character
-combinations), resolving the discrepancy requires performing full boosting
-linear retraining (`LogitBoost` or `AdaBoost`) using `train.py` across updated
-feature records (`encoded.txt`).
+combinations), resolving the discrepancy requires performing full LogitBoost
+retraining using `train.py` across updated feature records (`encoded.txt`).
 
 Historically, partial gradient-descent fine-tuning over established base JSON
 models (`finetune.py`) was supported. However, because partial fine-tuning
@@ -417,10 +415,11 @@ canonical methodology for updating and tuning BudouX segmentation models.
 
 ### End-to-End Retraining & Base-Parser Overlay
 
-To automate dataset partitioning (80:10:10 train/val/test splits from KNBC for
-`ja`, Wisesight for `th`, or the Unicode Test Corpora for `zh-hans`, `zh-hant`,
-and `<lang>_word` models), auto-balanced fine-tuning weight scaling, JAX model
-fitting (defaulting to `logitboost`), and holdout quality benchmarking, run:
+To automate fail-fast fine-tuning linting (`lint_data.py`, opt out via
+`--skip-lint`), dataset partitioning (80:10:10 train/val/test splits from KNBC
+for `ja`, Wisesight for `th`, or the Unicode Test Corpora for `zh-hans`,
+`zh-hant`, and `<lang>_word` models), auto-balanced fine-tuning weight scaling,
+JAX LogitBoost model fitting, and holdout quality benchmarking, run:
 
 ```bash
 python scripts/run_training_pipeline.py --lang=ja --iter=200000 --split-dir=tmp/splits
@@ -429,6 +428,10 @@ python scripts/run_training_pipeline.py --lang=zh-hans --iter=20000 --split-dir=
 python scripts/run_training_pipeline.py --lang=zh-hant --iter=20000 --split-dir=tmp/splits
 python scripts/run_training_pipeline.py --lang=th --iter=200000 --split-dir=tmp/splits
 ```
+
+Pass `--work-dir=tmp/work` if you want to keep intermediate encoded/cleaned
+datasets, weights, and training logs on disk for iterative experiments instead
+of using an ephemeral temporary directory.
 
 Model identifiers follow the `<bcp47_lang>` or `<bcp47_lang>_<flavor>`
 convention, where underscore (`_`) separates the BCP-47 language tag (which may
@@ -461,6 +464,7 @@ To remediate a model defect reported in a GitHub issue (e.g., Issue #468):
 
 2. **Review and Edit Candidates:**
    Open `staging_468.txt` in a text editor to:
+
    - Remove any unsatisfactory candidate lines.
    - Verify `▁` (U+2581) phrase boundary markers around the target phrase.
    - **Follow the Base-Parser Overlay rule:** Always run plain sentences through
@@ -475,28 +479,31 @@ To remediate a model defect reported in a GitHub issue (e.g., Issue #468):
      generalization rather than memorization.
 
 3. **Save to Fine-Tuning Corpus and Verify Integrity:**
-   Save the reviewed file into `data/finetuning/ja/issue_468.txt` and run the
-   dataset linter to verify there are no formatting errors or boundary
-   contradictions (pass `tmp/splits/knbc_train.txt` when available to also catch
-   contradictions against KNBC):
+   Save the reviewed file into `data/finetuning/ja/issue_468.txt`. While
+   `run_training_pipeline.py` automatically runs `lint_data.py` on
+   `data/finetuning/<lang>/*.txt`, you can also run it directly beforehand
+   (passing `tmp/splits/knbc_train.txt` is diagnostic only and will also report
+   KNBC's own internal annotation ambiguities):
 
    ```bash
    mkdir -p data/finetuning/ja
    cp staging_468.txt data/finetuning/ja/issue_468.txt
    python scripts/lint_data.py
-   # Optional cross-check against KNBC once tmp/splits exists:
+   # Optional diagnostic check against KNBC once tmp/splits exists:
    python scripts/lint_data.py data/finetuning/ja tmp/splits/knbc_train.txt
    ```
 
 4. **Run Retraining Pipeline and Compare Against Baseline:**
    Save a copy of the current production model before retraining, execute
-   `run_training_pipeline.py`, and run `budoux.evaluate_model --baseline` to
+   `run_training_pipeline.py` (optionally with `--work-dir=tmp/work` to retain
+   intermediate artifacts), and run `budoux.evaluate_model --baseline` to
    inspect metric deltas, model size deltas, and sentence-level fixed/regressed
    diffs:
 
    ```bash
+   mkdir -p tmp
    cp budoux/models/ja.json tmp/baseline_ja.json
-   python scripts/run_training_pipeline.py --lang=ja --iter=200000 --split-dir=tmp/splits
+   python scripts/run_training_pipeline.py --lang=ja --iter=200000 --split-dir=tmp/splits --work-dir=tmp/work
    python -m budoux.evaluate_model -m budoux/models/ja.json --baseline tmp/baseline_ja.json -t tmp/splits/knbc_test.txt
    python -m budoux.evaluate_model -m budoux/models/ja.json --baseline tmp/baseline_ja.json -t tests/quality/ja.tsv
    ```
@@ -504,6 +511,7 @@ To remediate a model defect reported in a GitHub issue (e.g., Issue #468):
 5. **Review Before Opening a PR:**
    Aggregate metrics on a small holdout set can hide collateral boundary flips
    on overlapping n-grams. Before opening a PR:
+
    - Prefer batching multiple accumulated quality issues into periodic retrains
      rather than retraining on every single bug report.
    - Include contrastive sentences alongside target fixes to preserve boundary

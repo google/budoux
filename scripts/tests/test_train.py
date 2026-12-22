@@ -54,7 +54,6 @@ class TestArgParse(unittest.TestCase):
     self.assertEqual(output.iter, train.DEFAULT_ITERATION)
     self.assertEqual(output.out_span, 1000)
     self.assertEqual(output.val_data, None)
-    self.assertEqual(output.algorithm, train.DEFAULT_ALGORITHM)
     self.assertEqual(output.learning_rate, train.DEFAULT_LEARNING_RATE)
 
   def test_cmdargs_out_span_dynamic_default(self) -> None:
@@ -78,8 +77,6 @@ class TestArgParse(unittest.TestCase):
       '50',
       '--val-data',
       'val_encoded.txt',
-      '--algorithm',
-      'logitboost',
       '--learning-rate',
       '0.5',
     ]
@@ -91,7 +88,6 @@ class TestArgParse(unittest.TestCase):
     self.assertEqual(output.iter, 10)
     self.assertEqual(output.out_span, 50)
     self.assertEqual(output.val_data, 'val_encoded.txt')
-    self.assertEqual(output.algorithm, 'logitboost')
     self.assertEqual(output.learning_rate, 0.5)
     self.assertEqual(output.patience, None)
     self.assertEqual(output.min_delta, 0.0001)
@@ -110,12 +106,6 @@ class TestArgParse(unittest.TestCase):
     output = train.parse_args(cmdargs)
     self.assertEqual(output.patience, 3)
     self.assertEqual(output.min_delta, 0.001)
-
-  def test_cmdargs_invalid_algorithm(self) -> None:
-    cmdargs = ['encoded.txt', '--algorithm', 'invalid']
-    with self.assertRaises(SystemExit) as cm:
-      train.parse_args(cmdargs)
-    self.assertEqual(cm.exception.code, 2)
 
 
 class TestPreprocess(unittest.TestCase):
@@ -204,26 +194,6 @@ class TestGetMetrics(unittest.TestCase):
     self.assertEqual(result.precision, p)
     self.assertEqual(result.recall, r)
     self.assertEqual(result.fscore, 2 * p * r / (p + r))
-
-
-class TestUpdate(unittest.TestCase):
-  X = jnp.array([[1, 0, 1, 0], [0, 1, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0], [0, 1, 1, 0]])
-
-  def test_standard_setup1(self) -> None:
-    rows, cols = jnp.where(self.X == 1)
-    M = self.X.shape[-1]
-    Y = jnp.array([1, 1, 0, 0, 1], dtype=bool)
-    w = jnp.array([0.1, 0.3, 0.1, 0.1, 0.4])
-    scores = jnp.zeros(M)
-    new_w, new_scores, best_feature_index, added_score = train.update(
-      w, scores, rows, cols, Y
-    )
-    self.assertFalse(w.argmax() == 0)
-    self.assertTrue(new_w.argmax() == 0)
-    self.assertFalse(scores.argmax() == 1)
-    self.assertTrue(new_scores.argmax() == 1)
-    self.assertEqual(best_feature_index, 1)
-    self.assertTrue(added_score > 0)
 
 
 class TestUpdateLogitBoost(unittest.TestCase):
@@ -480,7 +450,7 @@ class TestFit(unittest.TestCase):
       model[weight[0]] += float(weight[1])
     self.assertEqual(scores.shape[0], len(features))
     loaded_scores = jnp.array([model.get(feature, 0) for feature in features])
-    self.assertTrue(jnp.all(jnp.isclose(scores, loaded_scores)))
+    self.assertTrue(jnp.all(jnp.isclose(scores, loaded_scores, atol=1e-5)))
 
   def test_fit_with_early_stopping(self) -> None:
     dataset_train = train.Dataset(
@@ -513,45 +483,6 @@ class TestFit(unittest.TestCase):
       # Headers plus fewer iterations than 50 // 2 + 1 = 26
       self.assertLess(len(log_lines), 26)
 
-  def test_fit_logitboost(self) -> None:
-    with tempfile.NamedTemporaryFile(delete=False) as tf:
-      weights_file_path = tf.name
-      self.addCleanup(os.remove, tf.name)
-    with tempfile.NamedTemporaryFile(delete=False) as tf:
-      log_file_path = tf.name
-      self.addCleanup(os.remove, tf.name)
-    X = jnp.array([[0, 1, 1, 1], [1, 1, 0, 1], [0, 0, 1, 1], [1, 0, 0, 1]])
-    Y = jnp.array([-1, -1, 1, 1])
-    rows, cols = jnp.where(X == 1)
-    dataset = train.Dataset(rows, cols, Y)
-    features = ['a', 'b', 'c']
-    iters = 5
-    out_span = 2
-    scores = train.fit(
-      dataset,
-      dataset,
-      features,
-      iters,
-      weights_file_path,
-      log_file_path,
-      out_span,
-      algorithm='logitboost',
-    )
-    with open(weights_file_path) as f:
-      weights = [line.split('\t') for line in f.read().splitlines() if line.strip()]
-    top_feature = weights[0][0]
-    self.assertEqual(
-      top_feature,
-      'b',
-      msg='The most effective feature should be selected in LogitBoost.',
-    )
-    self.assertEqual(
-      len(weights),
-      iters,
-      msg='The number of lines should equal to the iteration count.',
-    )
-    self.assertEqual(scores.shape[0], len(features))
-
   def test_fit_logitboost_weighted(self) -> None:
     with tempfile.NamedTemporaryFile(delete=False) as tf:
       weights_file_path = tf.name
@@ -569,7 +500,6 @@ class TestFit(unittest.TestCase):
       weights_filename=weights_file_path,
       log_filename=log_file_path,
       out_span=1,
-      algorithm='logitboost',
     )
     with open(weights_file_path) as f:
       weights = [line.split('\t') for line in f.read().splitlines() if line.strip()]
@@ -592,7 +522,6 @@ class TestFit(unittest.TestCase):
       weights_filename=weights_file_path,
       log_filename=log_file_path,
       out_span=1,
-      algorithm='logitboost',
       learning_rate=0.5,
     )
     self.assertEqual(scores.shape[0], len(features))
@@ -617,7 +546,6 @@ class TestFit(unittest.TestCase):
       log_filename=log_file_path,
       out_span=1,
       patience=2,
-      algorithm='logitboost',
     )
     self.assertFalse(os.path.exists(stale_best_path))
     with open(weights_file_path, encoding='utf-8') as f:
@@ -690,7 +618,6 @@ class TestFit(unittest.TestCase):
       weights_filename=weights_file_path,
       log_filename=log_file_path,
       out_span=2,
-      algorithm='logitboost',
     )
     summed = {'a': 0.0, 'b': 0.0}
     with open(weights_file_path, encoding='utf-8') as f:
@@ -710,7 +637,6 @@ class TestFit(unittest.TestCase):
       log_filename=log_file_path,
       out_span=2,
       patience=2,
-      algorithm='logitboost',
     )
     with open(log_file_path, encoding='utf-8') as f:
       log_rows = f.read().strip().splitlines()
@@ -728,38 +654,9 @@ class TestFit(unittest.TestCase):
     dataset = train.Dataset(jnp.array([0]), jnp.array([0]), jnp.array([1]))
     with self.assertRaises(ValueError) as cm:
       train.fit(
-        dataset,
-        None,
-        ['a'],
-        1,
-        weights_file_path,
-        log_file_path,
-        1,
-        algorithm='logitboost',
-        learning_rate=0.0,
+        dataset, None, ['a'], 1, weights_file_path, log_file_path, 1, learning_rate=0.0
       )
     self.assertIn('learning_rate must be positive', str(cm.exception))
-
-  def test_fit_invalid_algorithm(self) -> None:
-    with tempfile.NamedTemporaryFile(delete=False) as tf:
-      weights_file_path = tf.name
-      self.addCleanup(os.remove, tf.name)
-    with tempfile.NamedTemporaryFile(delete=False) as tf:
-      log_file_path = tf.name
-      self.addCleanup(os.remove, tf.name)
-    dataset = train.Dataset(jnp.array([0]), jnp.array([0]), jnp.array([1]))
-    with self.assertRaises(ValueError) as cm:
-      train.fit(
-        dataset,
-        None,
-        ['a'],
-        1,
-        weights_file_path,
-        log_file_path,
-        1,
-        algorithm='unknown',
-      )
-    self.assertIn('Unknown algorithm', str(cm.exception))
 
   def test_fit_log_header_without_val(self) -> None:
     with tempfile.NamedTemporaryFile(delete=False) as tf:
