@@ -15,6 +15,8 @@
 
 import io
 import json
+import os
+import subprocess
 import sys
 import unittest
 from os.path import abspath, dirname, join
@@ -241,3 +243,41 @@ class TestStdin(unittest.TestCase):
       'これは<b>\u200bテスト</b>です。\n'
       '</span>',
     )
+
+
+class TestRedirectedStreams(unittest.TestCase):
+  def run_cli(self, args: list[str], stdin: bytes = b'', encoding: str = '') -> bytes:
+    env = {**os.environ, 'PYTHONUTF8': '0', 'PYTHONIOENCODING': encoding}
+    result = subprocess.run(
+      [sys.executable, '-m', 'budoux.main', *args],
+      check=False,
+      input=stdin,
+      capture_output=True,
+      cwd=dirname(dirname(abspath(__file__))),
+      env=env,
+    )
+    self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
+    return result.stdout.replace(b'\r\n', b'\n')
+
+  def test_stdout_is_utf8(self) -> None:
+    for args, expected in (
+      (['今日は晴天です。'], '今日は\n晴天です。\n'),
+      (['--json', '今日は晴天です。'], '[\n  ["今日は", "晴天です。"]\n]\n'),
+      (['-H', '--no-style', '今日は晴天です。'], '今日は\u200b晴天です。\n'),
+    ):
+      with self.subTest(args=args):
+        self.assertEqual(self.run_cli(args).decode('utf-8'), expected)
+
+  def test_stdin_is_utf8(self) -> None:
+    output = self.run_cli([], stdin='今日は晴天です。\n明日は雨です。\n'.encode())
+
+    self.assertEqual(
+      output.decode('utf-8'), '今日は\n晴天です。\n---\n明日は\n雨です。\n'
+    )
+
+  def test_pythonioencoding_is_kept(self) -> None:
+    output = self.run_cli(
+      [], stdin='今日は晴天です。'.encode('cp932'), encoding='cp932'
+    )
+
+    self.assertEqual(output.decode('cp932'), '今日は\n晴天です。\n')
