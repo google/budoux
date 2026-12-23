@@ -22,6 +22,66 @@
         "default": "./dist/index.js"
       }
     },
+    "./parser": {
+      "import": {
+        "types": "./module/parser.d.ts",
+        "default": "./module/parser.js"
+      },
+      "require": {
+        "types": "./dist/parser.d.ts",
+        "default": "./dist/parser.js"
+      }
+    },
+    "./models/ja": {
+      "import": {
+        "types": "./module/data/models/ja.d.ts",
+        "default": "./module/data/models/ja.js"
+      },
+      "require": {
+        "types": "./dist/data/models/ja.d.ts",
+        "default": "./dist/data/models/ja.js"
+      }
+    },
+    "./models/ja_word": {
+      "import": {
+        "types": "./module/data/models/ja_word.d.ts",
+        "default": "./module/data/models/ja_word.js"
+      },
+      "require": {
+        "types": "./dist/data/models/ja_word.d.ts",
+        "default": "./dist/data/models/ja_word.js"
+      }
+    },
+    "./models/th": {
+      "import": {
+        "types": "./module/data/models/th.d.ts",
+        "default": "./module/data/models/th.js"
+      },
+      "require": {
+        "types": "./dist/data/models/th.d.ts",
+        "default": "./dist/data/models/th.js"
+      }
+    },
+    "./models/zh-hans": {
+      "import": {
+        "types": "./module/data/models/zh-hans.d.ts",
+        "default": "./module/data/models/zh-hans.js"
+      },
+      "require": {
+        "types": "./dist/data/models/zh-hans.d.ts",
+        "default": "./dist/data/models/zh-hans.js"
+      }
+    },
+    "./models/zh-hant": {
+      "import": {
+        "types": "./module/data/models/zh-hant.d.ts",
+        "default": "./module/data/models/zh-hant.js"
+      },
+      "require": {
+        "types": "./dist/data/models/zh-hant.d.ts",
+        "default": "./dist/data/models/zh-hant.js"
+      }
+    },
     "./module/webcomponents/budoux-ja": {
       "import": {
         "types": "./module/webcomponents/budoux-ja.d.ts",

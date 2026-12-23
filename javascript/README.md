@@ -122,10 +122,20 @@ Refer to [worker.ts](https://github.com/google/budoux/blob/main/demo/src/worker.
 for a working demo.
 
 ```javascript
-import { Parser, jaModel } from 'budoux';
+import { Parser } from 'budoux/parser';
+import { model as jaModel } from 'budoux/models/ja';
 const parser = new Parser(jaModel);
 parser.parse('今日は天気です');  // ['今日は', '天気です']
 ```
+
+Available pure-text subpath exports (with zero DOM or HTML dependencies):
+
+- `budoux/parser`
+- `budoux/models/ja`
+- `budoux/models/ja_word`
+- `budoux/models/zh-hans`
+- `budoux/models/zh-hant`
+- `budoux/models/th`
 
 ## Web components
 
