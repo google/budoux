@@ -511,9 +511,6 @@ To remediate a model defect reported in a GitHub issue (e.g., Issue #468):
 5. **Review Before Opening a PR:**
    Aggregate metrics on a small holdout set can hide collateral boundary flips
    on overlapping n-grams. Before opening a PR:
-
-   - Prefer batching multiple accumulated quality issues into periodic retrains
-     rather than retraining on every single bug report.
    - Include contrastive sentences alongside target fixes to preserve boundary
      balance on shared particles and n-grams.
    - Include Before / After segmentation examples (and sentence-level fixed or

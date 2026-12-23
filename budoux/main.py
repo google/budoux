@@ -109,7 +109,11 @@ def parse_args(test: ArgList = None) -> argparse.Namespace:
   )
 
   parser.add_argument("text", metavar="TXT", nargs="?", type=str, help="text")
-  parser.add_argument("-H", "--html", action="store_true", help="HTML mode")
+  output_mode_group = parser.add_mutually_exclusive_group()
+  output_mode_group.add_argument("-H", "--html", action="store_true", help="HTML mode")
+  output_mode_group.add_argument(
+    "--json", action="store_true", help="JSON mode (2D array of sentence phrases)"
+  )
   parser.add_argument(
     "--no-style",
     dest="apply_style",
@@ -162,7 +166,20 @@ def _main(test: ArgList = None) -> str:
     model = json.load(f)
 
   parser = budoux.Parser(model)
-  if args.html:
+  if args.json:
+    if args.text is None:
+      inputs = [v.rstrip() for v in sys.stdin.readlines()]
+    else:
+      inputs = [v.rstrip() for v in args.text.splitlines()]
+    outputs = [parser.parse(sentence) for sentence in inputs]
+    res = (
+      "[\n"
+      + ",\n".join(f"  {json.dumps(output, ensure_ascii=False)}" for output in outputs)
+      + "\n]"
+      if outputs
+      else "[]"
+    )
+  elif args.html:
     inputs_html = sys.stdin.read() if args.text is None else args.text
     res = parser.translate_html_string(inputs_html, apply_style=args.apply_style)
   else:
