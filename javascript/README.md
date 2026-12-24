@@ -127,6 +127,30 @@ const parser = new Parser(jaModel);
 parser.parse('今日は天気です');  // ['今日は', '天気です']
 ```
 
+### Bundling for non-DOM environments
+
+The pre-built `bundle/budoux-*.min.js` files register custom elements (such as
+`<budoux-ja>`) and require a DOM with `customElements`. If you want a
+standalone bundle for a non-DOM host (such as Google Apps Script, Figma plugins,
+Canvas renderers, or Edge workers), import `Parser` with only the model you need
+and bundle it with `esbuild`:
+
+```javascript
+// entry.js
+import { Parser, jaModel } from 'budoux';
+
+export const parse = (text) => new Parser(jaModel).parse(text);
+```
+
+```shellsession
+$ npx esbuild entry.js --bundle --platform=browser --format=iife \
+    --global-name=BudouX --minify --outfile=budoux-ja-parser.min.js
+```
+
+Using `--platform=browser` with `Parser` and a single model lets `esbuild`
+tree-shake `HTMLProcessingParser`, `linkedom`, and the other language models out
+of the final bundle.
+
 ## Web components
 
 BudouX also offers Web components to integrate the parser with your website quickly.
