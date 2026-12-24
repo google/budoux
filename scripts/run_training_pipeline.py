@@ -89,7 +89,6 @@ def _build_train_cmd(
   log_path: str,
   iterations: int,
   feature_thres: int,
-  algorithm: str,
   val_data: str | None = None,
   patience: int | None = None,
   learning_rate: float | None = None,
@@ -107,8 +106,6 @@ def _build_train_cmd(
     str(iterations),
     "--feature-thres",
     str(feature_thres),
-    "--algorithm",
-    algorithm,
   ]
   if val_data is not None:
     cmd.extend(["--val-data", val_data])
@@ -127,7 +124,6 @@ def run_retraining_pipeline(
   out_model: str = "",
   weight_factor: int | None = None,
   patience: int | None = None,
-  algorithm: str = "logitboost",
   learning_rate: float | None = None,
   work_dir: str | None = None,
   skip_lint: bool = False,
@@ -334,7 +330,6 @@ def run_retraining_pipeline(
       log_path=log_path,
       iterations=iterations,
       feature_thres=feature_thres,
-      algorithm=algorithm,
       val_data=val_encoded if has_val else None,
       patience=patience,
       learning_rate=learning_rate,
@@ -428,13 +423,6 @@ def build_parser() -> argparse.ArgumentParser:
     help="Number of evaluation spans without improvement before early stopping.",
   )
   parser.add_argument(
-    "--algorithm",
-    type=str,
-    default="logitboost",
-    choices=["adaboost", "logitboost"],
-    help="Boosting algorithm to use (adaboost or logitboost, default: logitboost)",
-  )
-  parser.add_argument(
     "--learning-rate",
     "-lr",
     dest="learning_rate",
@@ -469,7 +457,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     out_model=args.out_model,
     weight_factor=args.weight_factor,
     patience=args.patience,
-    algorithm=args.algorithm,
     learning_rate=args.learning_rate,
     work_dir=args.work_dir,
     skip_lint=args.skip_lint,
