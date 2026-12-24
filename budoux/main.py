@@ -169,7 +169,7 @@ def _main(test: ArgList = None) -> str:
   parser = budoux.Parser(model)
   if args.json:
     if args.text is None:
-      inputs = [v.rstrip() for v in sys.stdin.readlines()]
+      inputs = [v.rstrip() for v in sys.stdin.read().splitlines()]
     else:
       inputs = [v.rstrip() for v in args.text.splitlines()]
     outputs = [parser.parse(sentence) for sentence in inputs]
@@ -185,7 +185,7 @@ def _main(test: ArgList = None) -> str:
     res = parser.translate_html_string(inputs_html, apply_style=args.apply_style)
   else:
     if args.text is None:
-      inputs = [v.rstrip() for v in sys.stdin.readlines()]
+      inputs = [v.rstrip() for v in sys.stdin.read().splitlines()]
     else:
       inputs = [v.rstrip() for v in args.text.splitlines()]
     outputs = [parser.parse(sentence) for sentence in inputs]
