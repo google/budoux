@@ -122,10 +122,20 @@ Refer to [worker.ts](https://github.com/google/budoux/blob/main/demo/src/worker.
 for a working demo.
 
 ```javascript
-import { Parser, jaModel } from 'budoux';
-const parser = new Parser(jaModel);
+import { Parser } from 'budoux/parser';
+import { model } from 'budoux/models/ja';
+const parser = new Parser(model);
 parser.parse('今日は天気です');  // ['今日は', '天気です']
 ```
+
+Available pure-text subpath exports (with zero DOM or HTML dependencies):
+
+- `budoux/parser`
+- `budoux/models/ja`
+- `budoux/models/ja_word`
+- `budoux/models/zh-hans`
+- `budoux/models/zh-hant`
+- `budoux/models/th`
 
 ### Bundling for non-DOM environments
 
@@ -133,13 +143,14 @@ The pre-built `bundle/budoux-*.min.js` files register custom elements (such as
 `<budoux-ja>`) and require a DOM with `customElements`. If you want a
 standalone bundle for a non-DOM host (such as Google Apps Script, Figma plugins,
 Canvas renderers, or Edge workers), import `Parser` with only the model you need
-and bundle it with `esbuild`:
+from the pure-text subpath exports and bundle it with `esbuild`:
 
 ```javascript
 // entry.js
-import { Parser, jaModel } from 'budoux';
+import { Parser } from 'budoux/parser';
+import { model } from 'budoux/models/ja';
 
-export const parse = (text) => new Parser(jaModel).parse(text);
+export const parse = (text) => new Parser(model).parse(text);
 ```
 
 ```shellsession
@@ -147,9 +158,9 @@ $ npx esbuild entry.js --bundle --platform=browser --format=iife \
     --global-name=BudouX --minify --outfile=budoux-ja-parser.min.js
 ```
 
-Using `--platform=browser` with `Parser` and a single model lets `esbuild`
-tree-shake `HTMLProcessingParser`, `linkedom`, and the other language models out
-of the final bundle.
+Importing `budoux/parser` and a single `budoux/models/*` subpath avoids pulling
+in `HTMLProcessingParser`, `linkedom`, and the other language models in the
+first place.
 
 ## Web components
 
