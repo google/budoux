@@ -137,6 +137,31 @@ Available pure-text subpath exports (with zero DOM or HTML dependencies):
 - `budoux/models/zh-hant`
 - `budoux/models/th`
 
+### Bundling for non-DOM environments
+
+The pre-built `bundle/budoux-*.min.js` files register custom elements (such as
+`<budoux-ja>`) and require a DOM with `customElements`. If you want a
+standalone bundle for a non-DOM host (such as Google Apps Script, Figma plugins,
+Canvas renderers, or Edge workers), import `Parser` with only the model you need
+from the pure-text subpath exports and bundle it with `esbuild`:
+
+```javascript
+// entry.js
+import { Parser } from 'budoux/parser';
+import { model as jaModel } from 'budoux/models/ja';
+
+export const parse = (text) => new Parser(jaModel).parse(text);
+```
+
+```shellsession
+$ npx esbuild entry.js --bundle --platform=browser --format=iife \
+    --global-name=BudouX --minify --outfile=budoux-ja-parser.min.js
+```
+
+Importing `budoux/parser` and a single `budoux/models/*` subpath avoids pulling
+in `HTMLProcessingParser`, `linkedom`, and the other language models in the
+first place.
+
 ## Web components
 
 BudouX also offers Web components to integrate the parser with your website quickly.

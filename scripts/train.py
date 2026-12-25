@@ -30,8 +30,6 @@ DEFAULT_OUTPUT_NAME = 'weights.txt'
 DEFAULT_LOG_NAME = 'train.log'
 DEFAULT_FEATURE_THRES = 10
 DEFAULT_ITERATION = 10000
-DEFAULT_ALGORITHM = 'adaboost'
-ALGORITHMS = ('adaboost', 'logitboost')
 DEFAULT_LEARNING_RATE = 1.0
 DEFAULT_MIN_SCORE_SUM = 0.5
 ArgList = list[str] | None
@@ -189,52 +187,6 @@ def get_metrics(pred: jax.Array, actual: jax.Array) -> Result:
     recall=recall,
     fscore=fscore,
   )
-
-
-@jax.jit
-def update(
-  w: jax.Array, scores: jax.Array, rows: jax.Array, cols: jax.Array, Y: jax.Array
-) -> tuple[jax.Array, jax.Array, int, float]:
-  """Calculates the new weight vector and the contribution scores.
-
-  Args:
-    w (jax.Array): A weight vector.
-    scores (JAX array): Contribution scores of features.
-    rows (jax.Array): Row indices of True values in the input data.
-    cols (jax.Array): Column indices of True values in the input data.
-    Y (jax.Array): The target output.
-
-
-  Returns:
-    A tuple of following items:
-    - w (jax.Array): The new weight vector.
-    - scores (JAX array): The new contribution scores.
-    - best_feature_index (int): The index of the best feature.
-    - score (float): The newly added score for the best feature.
-  """
-  N = w.shape[0]
-  M = scores.shape[0]
-  # This is equivalent to w.dot(Y[:, None] ^ X). Note that y ^ x = y + x - 2yx,
-  # hence w.dot(y ^ x) = w.dot(y) - w(2y - 1).dot(x).
-  # `segment_sum` is used to implement sparse matrix-friendly dot products.
-  res = w.dot(Y) - jax.ops.segment_sum((w * (2 * Y - 1)).take(rows), cols, M)
-  err = 0.5 - jnp.abs(res - 0.5)
-  best_feature_index: int = err.argmin()  # type: ignore
-  positivity: bool = res.at[best_feature_index].get() < 0.5  # type: ignore
-  err_min = err.at[best_feature_index].get()
-  amount: float = jnp.log((1 - err_min) / (err_min + EPS))  # type: ignore
-
-  # This is equivalent to X_best = X[:, best_feature_index]
-  X_best = (
-    jnp.zeros(N, dtype=bool)
-    .at[jnp.where(cols == best_feature_index, rows, N)]
-    .set(True, mode='drop')
-  )
-  w = w * jnp.exp(amount * (Y ^ X_best == positivity))
-  w = w / w.sum()
-  score = amount * (2 * positivity - 1)
-  scores = scores.at[best_feature_index].add(score)
-  return w, scores, best_feature_index, score
 
 
 def _apply_score_sum_floor(
@@ -512,10 +464,9 @@ def fit(
   out_span: int,
   patience: int | None = None,
   min_delta: float = 0.0001,
-  algorithm: str = DEFAULT_ALGORITHM,
   learning_rate: float = DEFAULT_LEARNING_RATE,
 ) -> jax.Array:
-  """Trains an AdaBoost or LogitBoost binary classifier.
+  """Trains a LogitBoost binary classifier.
 
   Args:
     dataset_train (Dataset): A training dataset.
@@ -524,21 +475,17 @@ def fit(
     iters (int): A number of training iterations.
     weights_filename (str): A file path to write the learned weights.
     log_filename (str): A file path to log the accuracy along with training.
-    out_span (int): Iteration span to output metics and weights.
+    out_span (int): Iteration span to output metrics and weights.
     patience (Optional[int]): Number of evaluations without improvement before
       stopping early.
     min_delta (float): Minimum change in validation F-score to qualify as an
       improvement.
-    algorithm (str): Boosting algorithm to use ('adaboost' or 'logitboost').
     learning_rate (float): Learning rate (shrinkage factor) for LogitBoost.
       Defaults to 1.0.
 
   Returns:
     scores (jax.Array): The contribution scores.
   """
-  algorithm = algorithm.lower()
-  if algorithm not in ALGORITHMS:
-    raise ValueError(f"Unknown algorithm: {algorithm}. Must be one of {ALGORITHMS}")
   if iters <= 0:
     raise ValueError(f"iters must be positive, got {iters}")
   if out_span <= 0:
@@ -568,12 +515,9 @@ def fit(
   if os.path.exists(best_weights_path):
     os.remove(best_weights_path)
 
-  if algorithm == 'logitboost':
-    F = jnp.zeros(N_train, dtype=jnp.float32)
-    Y_train_float = Y_train.astype(jnp.float32)
-    sample_weights = jnp.abs(dataset_train.Y).astype(jnp.float32)
-  else:
-    w = jnp.abs(dataset_train.Y) / jnp.sum(jnp.abs(dataset_train.Y))
+  F = jnp.zeros(N_train, dtype=jnp.float32)
+  Y_train_float = Y_train.astype(jnp.float32)
+  sample_weights = jnp.abs(dataset_train.Y).astype(jnp.float32)
 
   def output_progress(t: int) -> bool:
     with open(weights_filename, 'a', encoding='utf-8') as f:
@@ -629,44 +573,27 @@ def fit(
       sys.stdout.flush()
     return False
 
-  if algorithm == 'logitboost':
-    indexed = _build_indexed_dataset(dataset_train.X_rows, dataset_train.X_cols, M)
-    t_done = 0
-    while t_done < iters:
-      chunk_size = min(out_span, iters - t_done)
-      F, scores, chunk_idxs, chunk_vals = _scan_logitboost_steps(
-        F,
-        scores,
-        indexed,
-        Y_train_float,
-        sample_weights,
-        learning_rate,
-        DEFAULT_MIN_SCORE_SUM,
-        chunk_size,
-      )
-      feature_score_buffer.extend(
-        (features[idx], val)
-        for idx, val in zip(chunk_idxs.tolist(), chunk_vals.tolist(), strict=True)
-      )
-      t_done += chunk_size
-      if output_progress(t_done):
-        break
-  else:
-    # TODO: Remove AdaBoost support and standardize on LogitBoost in a follow-up PR.
-    for t in range(iters):
-      w, scores, best_feature_index, score = update(
-        w, scores, dataset_train.X_rows, dataset_train.X_cols, Y_train
-      )
-      w.block_until_ready()
-      feature = features[best_feature_index]
-      feature_score_buffer.append((feature, score))
-      if (t + 1) % out_span == 0:
-        stopped = output_progress(t + 1)
-        if stopped:
-          break
-    else:
-      if len(feature_score_buffer) > 0:
-        output_progress(t + 1)
+  indexed = _build_indexed_dataset(dataset_train.X_rows, dataset_train.X_cols, M)
+  t_done = 0
+  while t_done < iters:
+    chunk_size = min(out_span, iters - t_done)
+    F, scores, chunk_idxs, chunk_vals = _scan_logitboost_steps(
+      F,
+      scores,
+      indexed,
+      Y_train_float,
+      sample_weights,
+      learning_rate,
+      DEFAULT_MIN_SCORE_SUM,
+      chunk_size,
+    )
+    feature_score_buffer.extend(
+      (features[idx], val)
+      for idx, val in zip(chunk_idxs.tolist(), chunk_vals.tolist(), strict=True)
+    )
+    t_done += chunk_size
+    if output_progress(t_done):
+      break
 
   if patience is not None and os.path.exists(best_weights_path):
     shutil.move(best_weights_path, weights_filename)
@@ -737,12 +664,6 @@ def parse_args(test: ArgList = None) -> argparse.Namespace:
     default=0.0001,
   )
   parser.add_argument(
-    '--algorithm',
-    help=f'Boosting algorithm to use. (choices: {", ".join(ALGORITHMS)}, default: {DEFAULT_ALGORITHM})',
-    choices=ALGORITHMS,
-    default=DEFAULT_ALGORITHM,
-  )
-  parser.add_argument(
     '--learning-rate',
     '-lr',
     dest='learning_rate',
@@ -767,7 +688,6 @@ def main() -> None:
   val_data: str | None = args.val_data
   patience: int | None = args.patience
   min_delta: float = args.min_delta
-  algorithm: str = args.algorithm
   learning_rate: float = args.learning_rate
 
   dataset_train, features, dataset_val = preprocess(
@@ -783,7 +703,6 @@ def main() -> None:
     out_span,
     patience=patience,
     min_delta=min_delta,
-    algorithm=algorithm,
     learning_rate=learning_rate,
   )
   print(

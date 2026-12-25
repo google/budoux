@@ -83,7 +83,6 @@ class TestRunTrainingPipeline(unittest.TestCase):
       log_path="train.log",
       iterations=100,
       feature_thres=2,
-      algorithm="logitboost",
     )
     self.assertEqual(
       cmd,
@@ -99,8 +98,6 @@ class TestRunTrainingPipeline(unittest.TestCase):
         "100",
         "--feature-thres",
         "2",
-        "--algorithm",
-        "logitboost",
       ],
     )
 
@@ -111,7 +108,6 @@ class TestRunTrainingPipeline(unittest.TestCase):
       log_path="train.log",
       iterations=100,
       feature_thres=2,
-      algorithm="logitboost",
       val_data="val.txt",
       patience=5,
       learning_rate=0.3,

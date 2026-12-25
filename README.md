@@ -245,8 +245,8 @@ with no hassle.
 
 ## How it works
 
-BudouX uses the [AdaBoost algorithm](https://en.wikipedia.org/wiki/AdaBoost) to
-segment a sentence into phrases by considering the task as a binary
+BudouX uses the [LogitBoost algorithm](https://en.wikipedia.org/wiki/LogitBoost)
+to segment a sentence into phrases by considering the task as a binary
 classification problem to predict whether to break or not between all
 characters. It uses features such as the characters around the break point,
 their Unicode blocks, and combinations of them to make a prediction. The output

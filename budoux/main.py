@@ -15,6 +15,7 @@
 """BudouX Script to provide CLI for user."""
 
 import argparse
+import io
 import json
 import os
 import shutil
@@ -195,7 +196,22 @@ def _main(test: ArgList = None) -> str:
   return res
 
 
+def _use_utf8_streams() -> None:
+  """Makes the redirected stdin and stdout use UTF-8 on Windows.
+
+  Before Python 3.15 they use the legacy code page of the system by default,
+  which can't encode U+200B or, depending on the system, any Japanese text.
+  An encoding set with `PYTHONIOENCODING` is kept.
+  """
+  if sys.platform != 'win32' or os.environ.get('PYTHONIOENCODING'):
+    return
+  for stream in (sys.stdin, sys.stdout):
+    if isinstance(stream, io.TextIOWrapper):
+      stream.reconfigure(encoding='utf-8')
+
+
 def main(test: ArgList = None) -> None:
+  _use_utf8_streams()
   try:
     print(_main(test))
   except KeyboardInterrupt:
