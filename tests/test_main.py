@@ -212,6 +212,26 @@ class TestStdin(unittest.TestCase):
         main.main(['--json'])
         self.assertEqual(json.loads(stdout.getvalue()), expected)
 
+  def test_json_stdin_matches_argv_for_line_separators(self) -> None:
+    for sep in ('\n', '\r\n', '\u2028', '\u2029'):
+      text = f'今日は晴天です。{sep}明日は雨です。'
+      with self.subTest(sep=repr(sep)):
+        # Patch stdin too: main() reconfigures the real stdin on Windows, and an earlier test
+        # leaves it pointing at a closed file.
+        with (
+          patch('sys.stdin', io.StringIO('')),
+          patch('sys.stdout', new_callable=io.StringIO) as stdout,
+        ):
+          main.main(['--json', text])
+        from_argv = json.loads(stdout.getvalue())
+        with (
+          patch('sys.stdin', io.StringIO(text)),
+          patch('sys.stdout', new_callable=io.StringIO) as stdout,
+        ):
+          main.main(['--json'])
+        self.assertEqual(json.loads(stdout.getvalue()), from_argv)
+        self.assertEqual(len(from_argv), 2)
+
   def test_cmdargs_blank_stdin(self) -> None:
     with open(
       join(abspath(dirname(__file__)), "in/1.in"), encoding=sys.getdefaultencoding()
