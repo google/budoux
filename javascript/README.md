@@ -123,8 +123,8 @@ for a working demo.
 
 ```javascript
 import { Parser } from 'budoux/parser';
-import { model as jaModel } from 'budoux/models/ja';
-const parser = new Parser(jaModel);
+import { model } from 'budoux/models/ja';
+const parser = new Parser(model);
 parser.parse('今日は天気です');  // ['今日は', '天気です']
 ```
 
@@ -148,9 +148,9 @@ from the pure-text subpath exports and bundle it with `esbuild`:
 ```javascript
 // entry.js
 import { Parser } from 'budoux/parser';
-import { model as jaModel } from 'budoux/models/ja';
+import { model } from 'budoux/models/ja';
 
-export const parse = (text) => new Parser(jaModel).parse(text);
+export const parse = (text) => new Parser(model).parse(text);
 ```
 
 ```shellsession
