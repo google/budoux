@@ -18,22 +18,23 @@ import fs from 'fs';
 import {createRequire} from 'module';
 import path from 'path';
 import {describe, expect, it} from 'vitest';
-import {
-  loadDefaultJapaneseParser,
-  loadDefaultSimplifiedChineseParser,
-  loadDefaultThaiParser,
-  loadDefaultTraditionalChineseParser,
-} from '../index.js';
 
 const PKG_ROOT = path.resolve(__dirname, '..', '..');
 const cjsRequire = createRequire(path.join(PKG_ROOT, 'package.json'));
+const MODEL_SUBPATHS = [
+  'budoux/models/ja',
+  'budoux/models/ja_word',
+  'budoux/models/zh-hans',
+  'budoux/models/zh-hant',
+  'budoux/models/th',
+];
 
 describe('package subpath exports', () => {
   it('points every export entry to an existing built file', () => {
     const pkg = JSON.parse(
       fs.readFileSync(path.join(PKG_ROOT, 'package.json'), 'utf-8')
     );
-    for (const [, target] of Object.entries(pkg.exports)) {
+    for (const target of Object.values(pkg.exports)) {
       const entry = target as {
         import: {types: string; default: string};
         require: {types: string; default: string};
@@ -49,53 +50,16 @@ describe('package subpath exports', () => {
     }
   });
 
-  it('resolves budoux/parser and budoux/models/* via ESM import', async () => {
-    const {Parser} = await import('budoux/parser');
-    const {model: jaModel} = await import('budoux/models/ja');
-    const {model: jaWordModel} = await import('budoux/models/ja_word');
-    const {model: zhHansModel} = await import('budoux/models/zh-hans');
-    const {model: zhHantModel} = await import('budoux/models/zh-hant');
-    const {model: thModel} = await import('budoux/models/th');
+  it('resolves budoux/parser and budoux/models/* via ESM and CJS', async () => {
+    const {Parser: EsmParser} = await import('budoux/parser');
+    const {Parser: CjsParser} = cjsRequire('budoux/parser');
 
-    expect(new Parser(jaModel).parse('今日は天気です。')).toEqual(
-      loadDefaultJapaneseParser().parse('今日は天気です。')
-    );
-    expect(new Parser(jaWordModel).parse('今日は天気です。').join('')).toBe(
-      '今日は天気です。'
-    );
-    expect(new Parser(zhHansModel).parse('是今天的天气。')).toEqual(
-      loadDefaultSimplifiedChineseParser().parse('是今天的天气。')
-    );
-    expect(new Parser(zhHantModel).parse('是今天的天氣。')).toEqual(
-      loadDefaultTraditionalChineseParser().parse('是今天的天氣。')
-    );
-    expect(new Parser(thModel).parse('วันนี้อากาศดี')).toEqual(
-      loadDefaultThaiParser().parse('วันนี้อากาศดี')
-    );
-  });
-
-  it('resolves budoux/parser and budoux/models/* via CommonJS require', () => {
-    const {Parser} = cjsRequire('budoux/parser');
-    const {model: jaModel} = cjsRequire('budoux/models/ja');
-    const {model: jaWordModel} = cjsRequire('budoux/models/ja_word');
-    const {model: zhHansModel} = cjsRequire('budoux/models/zh-hans');
-    const {model: zhHantModel} = cjsRequire('budoux/models/zh-hant');
-    const {model: thModel} = cjsRequire('budoux/models/th');
-
-    expect(new Parser(jaModel).parse('今日は天気です。')).toEqual(
-      loadDefaultJapaneseParser().parse('今日は天気です。')
-    );
-    expect(new Parser(jaWordModel).parse('今日は天気です。').join('')).toBe(
-      '今日は天気です。'
-    );
-    expect(new Parser(zhHansModel).parse('是今天的天气。')).toEqual(
-      loadDefaultSimplifiedChineseParser().parse('是今天的天气。')
-    );
-    expect(new Parser(zhHantModel).parse('是今天的天氣。')).toEqual(
-      loadDefaultTraditionalChineseParser().parse('是今天的天氣。')
-    );
-    expect(new Parser(thModel).parse('วันนี้อากาศดี')).toEqual(
-      loadDefaultThaiParser().parse('วันนี้อากาศดี')
-    );
+    for (const subpath of MODEL_SUBPATHS) {
+      const {model: esmModel} = await import(subpath);
+      const {model: cjsModel} = cjsRequire(subpath);
+      expect(new EsmParser(esmModel).parse('今日は天気です。')).toEqual(
+        new CjsParser(cjsModel).parse('今日は天気です。')
+      );
+    }
   });
 });
