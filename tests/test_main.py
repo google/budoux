@@ -216,7 +216,12 @@ class TestStdin(unittest.TestCase):
     for sep in ('\n', '\r\n', '\u2028', '\u2029'):
       text = f'今日は晴天です。{sep}明日は雨です。'
       with self.subTest(sep=repr(sep)):
-        with patch('sys.stdout', new_callable=io.StringIO) as stdout:
+        # Patch stdin too: main() reconfigures the real stdin on Windows, and an earlier test
+        # leaves it pointing at a closed file.
+        with (
+          patch('sys.stdin', io.StringIO('')),
+          patch('sys.stdout', new_callable=io.StringIO) as stdout,
+        ):
           main.main(['--json', text])
         from_argv = json.loads(stdout.getvalue())
         with (
