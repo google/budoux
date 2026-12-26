@@ -162,6 +162,7 @@ class _ElementNode(_TokenNode):
     start_tag_text: str,
     end_tag_text: str = '',
     attrs: HTMLAttr | None = None,
+    self_closing: bool = False,
   ) -> None:
     self.tag = tag
     self.tag_upper = tag.upper()
@@ -169,6 +170,7 @@ class _ElementNode(_TokenNode):
     self.attrs: HTMLAttr = list(attrs) if attrs is not None else []
     self.children: list[_TokenNode] = []
     self.end_tag_text = end_tag_text
+    self.self_closing = self_closing
 
   def serialize(self, separator: str) -> str:
     inner = ''.join(child.serialize(separator) for child in self.children)
@@ -281,7 +283,7 @@ class _TokenTreeBuilder(HTMLParser):
     tag_upper = tag.upper()
     self._apply_implicit_close(tag_upper)
     raw_start = self.get_starttag_text() or f'<{tag}/>'
-    elem = _ElementNode(tag, raw_start, attrs=attrs)
+    elem = _ElementNode(tag, raw_start, attrs=attrs, self_closing=True)
     self._current().children.append(elem)
 
   def handle_endtag(self, tag: str) -> None:
@@ -676,7 +678,9 @@ def _format_start_tag(tag: str, attrs: HTMLAttr, closing: str) -> str:
 
 def _merge_style(element: _ElementNode) -> None:
   raw = element.start_tag_text
-  if raw.endswith('/>'):
+  # A normal start tag can also end with '/>': in <form action=/search/> the
+  # slash belongs to the unquoted value.
+  if element.self_closing:
     closing = '/>'
   elif raw.endswith('>'):
     closing = '>'

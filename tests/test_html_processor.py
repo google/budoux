@@ -737,8 +737,21 @@ class TestResolve(unittest.TestCase):
       f'<p data-style="ignore" title="style=x" style="{style}">xyz\u200babcd</p>',
     )
 
+    # Unquoted last attribute value ending with a slash
+    self.assertEqual(
+      parser.translate_html_string(
+        '<form action=/search/>xyzabcd</form>', apply_style=True
+      ),
+      f'<form action=/search/ style="{style}">xyz\u200babcd</form>',
+    )
+    self.assertEqual(
+      parser.translate_html_string('<form action=/>xyzabcd</form>', apply_style=True),
+      f'<form action=/ style="{style}">xyz\u200babcd</form>',
+    )
+
     # Self-closing block tag style merge helper edge case
-    elem_sc = html_processor._ElementNode('div', '<div/>')
+    elem_sc = html_processor._TokenTreeBuilder.parse('<div/>').children[0]
+    assert isinstance(elem_sc, html_processor._ElementNode)
     html_processor._merge_style(elem_sc)
     self.assertEqual(elem_sc.start_tag_text, f'<div style="{style}"/>')
     html_processor._merge_style(elem_sc)
