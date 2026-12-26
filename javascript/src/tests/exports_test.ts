@@ -14,9 +14,11 @@
  * limitations under the License.
  */
 
+import {build as esbuild} from 'esbuild';
 import fs from 'fs';
 import {createRequire} from 'module';
 import path from 'path';
+import {build} from 'vite';
 import {describe, expect, it} from 'vitest';
 
 const PKG_ROOT = path.resolve(__dirname, '..', '..');
@@ -61,5 +63,50 @@ describe('package subpath exports', () => {
         new CjsParser(cjsModel).parse('今日は天気です。')
       );
     }
+  });
+});
+
+describe('ES modules bundled for browsers', () => {
+  const bundledFiles = async (entry: string) => {
+    const result = await build({
+      root: PKG_ROOT,
+      configFile: false,
+      logLevel: 'silent',
+      build: {write: false, lib: {entry, formats: ['es']}},
+    });
+    return [result]
+      .flat()
+      .flatMap(bundle => ('output' in bundle ? bundle.output : []))
+      .flatMap(file => (file.type === 'chunk' ? file.moduleIds : []))
+      .map(id => path.relative(PKG_ROOT, id).split(path.sep).join('/'));
+  };
+
+  it.each(['module/index.js', 'module/webcomponents/budoux-ja.js'])(
+    'uses the DOMParser of the browser instead of linkedom in %s',
+    async entry => {
+      const files = await bundledFiles(entry);
+      expect(files).toContain(entry);
+      expect(files).toContain('module/dom-browser.js');
+      expect(files).not.toContain('module/dom.js');
+      expect(files.filter(file => file.includes('linkedom'))).toEqual([]);
+    }
+  );
+
+  it('drops the HTML processor when only Parser is imported', async () => {
+    const {metafile} = await esbuild({
+      stdin: {
+        contents: "export {Parser} from './module/index.js';",
+        resolveDir: PKG_ROOT,
+      },
+      absWorkingDir: PKG_ROOT,
+      bundle: true,
+      format: 'esm',
+      metafile: true,
+      outfile: 'out.js',
+      write: false,
+    });
+    const files = Object.keys(metafile.outputs['out.js'].inputs);
+    expect(files).toContain('module/parser.js');
+    expect(files).not.toContain('module/html_processor.js');
   });
 });
