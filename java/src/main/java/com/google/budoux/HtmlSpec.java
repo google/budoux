@@ -34,13 +34,18 @@ import java.util.Set;
 final class HtmlSpec {
   static final HtmlSpec INSTANCE = load();
 
+  // Code shrinkers such as R8 may rename or remove fields without @SerializedName.
   static final class ElementActions {
+    @SerializedName("block")
     List<String> block;
 
     @SerializedName("block_skip")
     List<String> blockSkip;
 
+    @SerializedName("skip")
     List<String> skip;
+
+    @SerializedName("nobreak")
     List<String> nobreak;
 
     @SerializedName("break")
