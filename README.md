@@ -110,6 +110,8 @@ You can also translate an HTML string to wrap phrases with non-breaking markup.
 The default parser uses zero-width space (U+200B) to separate phrases.
 
 ```python
+import budoux
+parser = budoux.load_default_japanese_parser()
 print(parser.translate_html_string('今日は<b>とても天気</b>です。'))
 # <span style="word-break: keep-all; overflow-wrap: anywhere;">今日は<b>\u200bとても\u200b天気</b>です。</span>
 ```
@@ -121,6 +123,9 @@ zero-width space.
 If you have a custom model, you can use it as follows.
 
 ```python
+import json
+import budoux
+
 with open('/path/to/your/model.json') as f:
   model = json.load(f)
 parser = budoux.Parser(model)
