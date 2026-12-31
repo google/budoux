@@ -75,7 +75,7 @@ def extract_features(data_path: str, thres: int) -> list[str]:
   counter: Counter[str] = Counter()
   with open(data_path, encoding='utf-8') as f:
     for row in f:
-      cols = row.strip().split('\t')
+      cols = row.rstrip('\n').split('\t')
       if len(cols) < 2:
         continue
       scale = abs(int(cols[0]))
@@ -100,7 +100,7 @@ def load_dataset(data_path: str, findex: dict[str, int]) -> Dataset:
   with open(data_path, encoding='utf-8') as f:
     i = 0
     for row in f:
-      cols = row.strip().split('\t')
+      cols = row.rstrip('\n').split('\t')
       if len(cols) < 2:
         continue
       Y.append(int(cols[0]))
