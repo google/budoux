@@ -77,3 +77,7 @@ jaml {
 '''.strip()
     result = translate_model.translate_icu(model)
     self.assertEqual(result, expect)
+
+  def test_escapes_quotes_and_backslashes(self) -> None:
+    result = translate_model.translate_icu({'a': {'"': 1, 'x\\': 2, '本': 3}})
+    self.assertIn('        "\\"",\n        "x\\\\",\n        "本",\n', result)
