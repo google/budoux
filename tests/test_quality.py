@@ -22,8 +22,16 @@ from budoux.evaluate_model import evaluate
 
 class TestQuality(unittest.TestCase):
   def test_ja(self) -> None:
-    model_path = os.path.join(os.path.dirname(budoux.__file__), 'models', 'ja.json')
-    quality_path = os.path.join(os.path.dirname(__file__), 'quality', 'ja.tsv')
+    self._check_quality('ja')
+
+  def test_zh_hant(self) -> None:
+    self._check_quality('zh-hant')
+
+  def _check_quality(self, lang: str) -> None:
+    model_path = os.path.join(
+      os.path.dirname(budoux.__file__), 'models', f'{lang}.json'
+    )
+    quality_path = os.path.join(os.path.dirname(__file__), 'quality', f'{lang}.tsv')
     res = evaluate(model_path, quality_path)
     errors = res['errors']
     self.assertEqual(
