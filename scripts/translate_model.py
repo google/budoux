@@ -45,7 +45,7 @@ def translate_icu(model: dict[str, dict[str, int]]) -> str:
   for group_name, members in sorted(model.items()):
     output += f'{indent}{group_name}Keys {{\n'
     for key in members:
-      output += f'{indent}{indent}"{key}",\n'
+      output += f'{indent}{indent}{json.dumps(key, ensure_ascii=False)},\n'
     output += f'{indent}}}\n'
     output += f'{indent}{group_name}Values:intvector {{\n'
     for val in members.values():
