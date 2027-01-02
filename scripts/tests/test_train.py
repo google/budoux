@@ -737,6 +737,15 @@ class TestExtractFeatures(unittest.TestCase):
     features = train.extract_features(train_data_path, 1)
     self.assertEqual(features, ['BW1:今日', 'BC1:は'])
 
+  def test_feature_ending_with_space(self) -> None:
+    with tempfile.NamedTemporaryFile(delete=False) as tf:
+      entries_file_path = tf.name
+      self.addCleanup(os.remove, tf.name)
+    with open(entries_file_path, 'w') as f:
+      f.write('1\tBW3:ab\tTW4:ab \n')
+    result = train.extract_features(entries_file_path, 0)
+    self.assertEqual(result, ['BW3:ab', 'TW4:ab '])
+
 
 class TestLoadDataset(unittest.TestCase):
   def test_with_standard_setup(self) -> None:
@@ -771,3 +780,13 @@ class TestLoadDataset(unittest.TestCase):
     self.assertEqual(result.X_rows.tolist(), [0, 0, 1, 2, 2, 2, 3, 3, 4])
     self.assertEqual(result.X_cols.tolist(), [0, 1, 0, 0, 1, 2, 1, 0, 2])
     self.assertEqual(result.Y.tolist(), [1, -14, 10, -11, -1])
+
+  def test_feature_ending_with_space(self) -> None:
+    with tempfile.NamedTemporaryFile(delete=False) as tf:
+      entries_file_path = tf.name
+      self.addCleanup(os.remove, tf.name)
+    with open(entries_file_path, 'w') as f:
+      f.write('1\tBW3:ab\tTW4:ab \n')
+    result = train.load_dataset(entries_file_path, {'BW3:ab': 0, 'TW4:ab ': 1})
+    self.assertEqual(result.X_rows.tolist(), [0, 0])
+    self.assertEqual(result.X_cols.tolist(), [0, 1])
