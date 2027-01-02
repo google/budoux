@@ -746,6 +746,18 @@ def _wrap_top_level_inline_group(
     ):
       return
 
+  if start > 0:
+    prev = children[start - 1]
+    if (
+      isinstance(prev, _ElementNode)
+      and prev.tag_upper == 'P'
+      and not prev.end_tag_text
+      and not prev.self_closing
+    ):
+      # A preceding <p> implicitly closed by <hr> would otherwise swallow the
+      # inserted <span> before <hr> closes it again.
+      prev.end_tag_text = '</p>'
+
   wrapper = _ElementNode('span', f'<span style="{PARENT_CSS_STYLE}">', '</span>')
   wrapper.children.extend(children[start : end + 1])
   children[start : end + 1] = [wrapper]

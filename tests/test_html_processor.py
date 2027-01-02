@@ -784,3 +784,35 @@ class TestResolve(unittest.TestCase):
     self.assertEqual(
       parser.translate_html_string(mixed, apply_style=True), expected_mixed
     )
+
+  def test_implicit_p_closed_by_hr_before_top_level_span(self) -> None:
+    style = budoux.PARENT_CSS_STYLE
+    parser = _break_before('a')
+
+    # Omitted </p> before <hr> matches explicit </p> and stays idempotent.
+    for omitted, closed, expected in (
+      (
+        '<p>xyzabcd<hr>xyzabcd',
+        '<p>xyzabcd</p><hr>xyzabcd',
+        f'<p style="{style}">xyz\u200babcd</p><span style="{style}"><hr>xyz\u200babcd</span>',
+      ),
+      (
+        '<p>xyz<hr/>xyzabcd',
+        '<p>xyz</p><hr/>xyzabcd',
+        f'<p>xyz</p><span style="{style}"><hr/>xyz\u200babcd</span>',
+      ),
+    ):
+      once = parser.translate_html_string(omitted, apply_style=True)
+      self.assertEqual(once, expected)
+      self.assertEqual(once, parser.translate_html_string(closed, apply_style=True))
+      self.assertEqual(parser.translate_html_string(once, apply_style=True), expected)
+
+    # Controls: no style, no new wrapper after <hr>, and self-closing <p/>.
+    for html, apply_style, expected in (
+      ('<p>xyzabcd<hr>xyzabcd', False, '<p>xyz\u200babcd<hr>xyz\u200babcd'),
+      ('<p>xyzabcd<hr>xyz', True, f'<p style="{style}">xyz\u200babcd<hr>xyz'),
+      ('<p/>xyzabcd', True, f'<p/><span style="{style}">xyz\u200babcd</span>'),
+    ):
+      self.assertEqual(
+        parser.translate_html_string(html, apply_style=apply_style), expected
+      )
